@@ -440,6 +440,18 @@ wheels = [
 ]
 
 [[package]]
+name = "liffile"
+version = "2025.5.10"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d6/75/827e3577ec163e938eaacc80d06c8547254fb635711d9ee95ed362b16362/liffile-2025.5.10.tar.gz", hash = "sha256:a5b56d844e00c2ed4d75c1279f191db4760ad0f89079e4bf482c892e0cd5d1c7", size = 36449, upload-time = "2025-05-10T19:22:29.59Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/df/bd/618094fdd6c6e77928496b247af56a948828e3931ded1b5ae88a10501b0d/liffile-2025.5.10-py3-none-any.whl", hash = "sha256:aae47cbef752eb47c6c61d437ce910725387debae649115bfcb631edc12412c5", size = 25035, upload-time = "2025-05-10T19:21:45.315Z" },
+]
+
+[[package]]
 name = "markdown-it-py"
 version = "4.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -513,6 +525,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "cellpose" },
     { name = "gradio" },
+    { name = "liffile" },
     { name = "numpy" },
     { name = "opencv-python-headless" },
     { name = "pandas" },
@@ -527,6 +540,7 @@ dependencies = [
 requires-dist = [
     { name = "cellpose", specifier = "==4.2.1.1" },
     { name = "gradio", specifier = "==6.12.0" },
+    { name = "liffile", specifier = "==2025.5.10" },
     { name = "numpy", specifier = "==2.2.6" },
     { name = "opencv-python-headless", specifier = "==4.13.0.92" },
     { name = "pandas", specifier = "==2.3.3" },

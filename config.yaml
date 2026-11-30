@@ -75,6 +75,7 @@ profiles:
       max_nucleus_fraction: 0.8        # above this, the cell outline was drawn around the nucleus only
       min_relative_brightness: 0.5     # skip cells dimmer than this fraction of the image's median cell (out of focus)
       exclude_border: true             # skip cells cut off by the image edge
+      stitch_threshold: 0.25           # z-stacks: a nucleus continues into the next layer at this overlap (IoU)
 
 app:
   server_name: 0.0.0.0        # reachable from other computers on the LAN
@@ -87,6 +88,11 @@ app:
   stain_margin: 30
   stain_min_px: 2000
   stain_dominance: 10
+  # N/C tab sample table: group and larva are pre-filled from each image name with this pattern ("WT-1" -> WT, 1)
+  sample_pattern: '(?P<group>.*?)[-_ ]*(?P<larva>\d+)'
+  # z-stacks: the sample table notes an acquisition coarser in z than z_step_max_um, or with a lower objective NA
+  z_step_max_um: 1.0
+  objective_na_min: 1.0
 
 annotation:
   label_color: [0, 255, 255]  # BGR (yellow)

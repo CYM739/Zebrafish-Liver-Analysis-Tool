@@ -1,5 +1,7 @@
+import dataclasses
 import json
 import logging
+import re
 import shutil
 import tempfile
 import time
@@ -17,11 +19,11 @@ from config import get_config, merge_overrides, profile_config
 from i18n import LANGUAGES, localize_columns, t
 from profiles import DEFAULT_PROFILE, PROFILES, offered
 from profiles.base import BOOL, COUNT_STAINS, HSV, ModelUnavailable
+from stack import PLAIN_TYPES, STACK_TYPES, load
 
 CONFIG = get_config()
 APP_CFG = CONFIG["app"]
 RETENTION_S = APP_CFG["result_retention_minutes"] * 60
-IMAGE_TYPES = [".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp"]
 HSV_MAX = (179, 255, 255)  # 8-bit OpenCV hue only spans 0-179
 log = logging.getLogger(__name__)
 
@@ -38,9 +40,69 @@ def new_run_dir():
     return Path(tempfile.mkdtemp(dir=_TMPDIR))
 
 
-def read_uploaded_image(filepath):
-    """Read an image from a Gradio upload path, handling Unicode."""
-    return cv2.imdecode(np.fromfile(filepath, dtype=np.uint8), cv2.IMREAD_COLOR)
+def load_unique(path, taken):
+    """Stacks of one upload (see stack.load), renamed where another upload already took the name; updates taken."""
+    out = []
+    for s in load(path):
+        name = f"{s.name}_{len(taken)}" if s.name in taken else s.name
+        taken.add(name)
+        out.append(dataclasses.replace(s, name=name))
+    return out
+
+
+# Sample table of tabs with "samples": one row per stack, in upload order. Read-only columns come from the file;
+# empty pixel size falls back to the Advanced Settings value. Group and larva are pre-filled from the name.
+SAMPLE_COLUMNS = ("name", "layers", "px_um", "z_um", "objective", "analyse", "group", "larva")
+SAMPLE_TYPES = ["str", "number", "number", "number", "str", "bool", "str", "str"]
+SAMPLE_STATIC = [0, 1, 4]
+
+
+def number(value):
+    """Positive number from an editable table cell, else None (empty cell)."""
+    return float(value) if pd.notna(value) and value != "" and float(value) > 0 else None
+
+
+def text(value):
+    return "" if pd.isna(value) else str(value).strip()
+
+
+def sample_headers(lang):
+    return [t(f"col_{c}", lang) for c in SAMPLE_COLUMNS]
+
+
+def sample_row(s):
+    m = re.fullmatch(APP_CFG["sample_pattern"], s.name)
+    rounded = lambda v, n: round(v, n) if v else None
+    return [s.name, len(s.planes), rounded(s.px_um, 4), rounded(s.z_um, 2), s.objective or "", True,
+            m["group"] if m else "", m["larva"] if m else ""]
+
+
+def acquisition_hints(s):
+    """Notes on one stack's acquisition (config app.z_step_max_um, app.objective_na_min): (image, i18n key, args)."""
+    layered = len(s.planes) > 1
+    hints = [("hint_layers_time", {"n": len(s.planes)}, layered),
+             ("hint_missing_layers", {"n": s.missing}, s.missing),
+             ("hint_unused_channels", {"luts": ", ".join(s.unused)}, s.unused),
+             ("hint_z_step", {"z": f"{s.z_um or 0:.1f}", "max": APP_CFG["z_step_max_um"]},
+              layered and s.z_um and s.z_um > APP_CFG["z_step_max_um"]),
+             ("hint_objective_na", {"na": s.na, "objective": s.objective, "min": APP_CFG["objective_na_min"]},
+              layered and s.na and s.na < APP_CFG["objective_na_min"])]
+    return [(s.name, key, args) for key, args, applies in hints if applies]
+
+
+def render_notes(lang, notes):
+    """Markdown of the upload notes (first one as the intro) in the current language; an arg named "profile" holds
+    a profile name."""
+    def line(name, key, args):
+        args = {k: t(f"profile_{v}", lang) if k == "profile" else v for k, v in args.items()}
+        return (f"**{name}**: " if name else "") + t(key, lang, **args)
+    intro, *items = [line(*n) for n in notes] or [""]
+    return "\n".join([intro] + [f"- {i}" for i in items])
+
+
+def stack_profile(names, analyses):
+    """First of these profiles whose analyses (of one tab) all take z-stacks, or None."""
+    return next((n for n in names if all(PROFILES[n].ANALYSES[a].stacks for a in analyses)), None)
 
 
 def stained_cell_type(img):
@@ -61,18 +123,26 @@ def save_image(img, path):
     return str(path)
 
 
-def preview_uploads(*file_lists):
-    """Convert the files of every upload box (including .tif) to previewable images."""
-    files = [f for files in file_lists for f in files or []]
-    if not files:
-        return []
-    run_dir = new_run_dir()
-    previews = []
-    for i, f in enumerate(files):
-        img = read_uploaded_image(f)
-        if img is not None:
-            previews.append((save_image(img, run_dir / f"preview_{i}.png"), Path(f).name))
-    return previews
+def inspect_uploads(tab, names):
+    """Upload handler: previews (a stack's max projection) and, on tabs with samples, the sample table, notes on the
+    acquisition, and a switch to a profile that takes z-stacks when one is uploaded."""
+    def inspect(lang, profile, *file_lists):
+        run_dir, taken, previews, rows, notes = new_run_dir(), set(), [], [], []
+        for f in (f for files in file_lists for f in files or []):
+            for s in load_unique(f, taken):
+                previews.append((save_image(s.planes.max(axis=0), run_dir / f"preview_{len(previews)}.png"), s.name))
+                rows.append(sample_row(s))
+                notes += acquisition_hints(s)
+        if not tab.get("samples"):
+            return previews
+        target = stack_profile(names, tab["analyses"])
+        switch = target and target != profile and any(layers > 1 for _, layers, *_ in rows)
+        notes = ([(None, "samples_hint", {})] + [(None, "hint_switched_profile", {"profile": target})] * bool(switch)
+                 + notes) if rows else []
+        table = pd.DataFrame(rows, columns=sample_headers(lang)) if rows else None
+        return (previews, gr.update(value=table, visible=bool(rows)), render_notes(lang, notes), notes,
+                gr.update(value=target) if switch else gr.update())
+    return inspect
 
 
 def parse_settings(spec, defaults, values):
@@ -97,22 +167,22 @@ class Batch:
         self.settings = settings
         self.dir = new_run_dir()
         self.gallery, self.crops, self.summary, self.details, self.warnings = [], [], [], [], []
-        self._stems = set()
 
     def t(self, key, **kwargs):
         return t(key, self.lang, **kwargs)
 
-    def begin(self, src):
-        """Start a new input file; result file names are derived from its (de-duplicated) stem."""
-        self.filename = Path(src).name
-        stem = Path(src).stem
-        self.stem = f"{stem}_{len(self._stems)}" if stem in self._stems else stem
-        self._stems.add(self.stem)
+    def begin(self, src, name, sample=None, image_info=None):
+        """Start a new input image: uploaded file src, unique name (result file names derive from it), sample
+        columns for every row (group, larva) and image_info columns for its summary row only."""
+        self.filename, self.stem = Path(src).name, name
+        self.sample = {**({"series": name} if name != Path(src).stem else {}), **(sample or {})}
+        self.image_info = image_info or {}
         self.row = {}
 
     def end(self):
         if self.row:
-            self.summary.append({"profile": self.profile, "filename": self.filename, **self.row})
+            self.summary.append({"profile": self.profile, "filename": self.filename, **self.sample,
+                                 **self.image_info, **self.row})
 
     def save(self, img, suffix, caption, gallery=None):
         """Save a result image, show it in a gallery and return its file name for the CSV."""
@@ -126,7 +196,7 @@ class Batch:
                  for suffix, caption, img, args in r["images"]}
         crops = r["crops"] or [None] * len(r["cells"])
         for cell, crop in zip(r["cells"], crops):
-            row = {"profile": self.profile, "filename": self.filename, "result_image": names[cell["image"]]}
+            row = {"profile": self.profile, "filename": self.filename, **self.sample, "result_image": names[cell["image"]]}
             row.update({k: v for k, v in cell.items() if k != "image"})
             if crop is not None:
                 row["crop_image"] = self.save(crop, f"cell_{cell['cell_id']}",
@@ -172,6 +242,7 @@ class Batch:
 
 # "uploads": (label i18n key, cell type) per upload box. A box with a cell type takes single-stain images
 # whose cells are all of that type (passed to "count" as cell_types); None = any image, every analysis.
+# "samples": the tab takes z-stacks (.lif, zipped LAS X exports) too, with a sample table (see SAMPLE_COLUMNS).
 UPLOAD_ANY = (("upload", None),)
 TABS = [
     {"label": "tab_count", "button": "btn_count", "analyses": ["count"], "prefix": "counting", "columns": 2,
@@ -180,6 +251,7 @@ TABS = [
     {"label": "tab_boundary", "button": "btn_boundary", "analyses": ["boundary"], "prefix": "boundary", "columns": 2,
      "outputs": ["warnings", "gallery", "zip"]},
     {"label": "tab_cell", "button": "btn_cell", "analyses": ["cell"], "prefix": "cell_ratio", "columns": 2,
+     "uploads": (("upload_stacks", None),), "samples": True,
      "outputs": ["warnings", "gallery", "crops", "summary", "details", "csv", "zip"]},
     {"label": "tab_combined", "button": "btn_combined", "analyses": ["boundary", "count"], "prefix": "combined",
      "columns": 3, "outputs": ["warnings", "gallery", "summary", "details", "csv", "zip"]},
@@ -190,38 +262,58 @@ def make_handler(tab, names):
     uploads = tab.get("uploads", UPLOAD_ANY)
 
     def run(lang, profile, *inputs, progress=gr.Progress()):
-        # Inputs: one file list per upload box, then settings for every offered profile (see build_tab);
-        # keep only the selected profile's settings
+        # Inputs: one file list per upload box, the sample table on tabs with samples, then settings for every
+        # offered profile (see build_tab); keep only the selected profile's settings
         jobs = [(f, cell_type) for (_, cell_type), files in zip(uploads, inputs) for f in files or []]
         values = iter(inputs[len(uploads):])
+        table = next(values) if tab.get("samples") else None
+        samples = {} if table is None else \
+            {row[0]: dict(zip(SAMPLE_COLUMNS, row)) for row in table.itertuples(index=False)}
         cfgs = {name: {a: parse_settings(PROFILES[name].ANALYSES[a].settings, profile_config(name, a), values)
                        for a in tab["analyses"]}
                 for name in names}[profile]
         batch = Batch(lang, profile, cfgs)
         analyses = PROFILES[profile].ANALYSES
+        default_px = next((c["um_conversion"] for c in cfgs.values() if "um_conversion" in c), None)
+        taken = set()
         for f, cell_type in progress.tqdm(jobs, desc=batch.t("progress")):
-            batch.begin(f)
-            img = read_uploaded_image(f)
-            if img is None:
+            stacks = load_unique(f, taken)
+            if not stacks:
+                batch.begin(f, Path(f).stem)
                 batch.warn("warn_read_failed")
-                continue
-            kwargs = {}
-            if cell_type:
-                detected = stained_cell_type(img)
-                if detected and detected != cell_type:  # put in the other box: count what it shows
-                    batch.warn(f"warn_upload_is_{detected}")
-                    cell_type = detected
-                kwargs = {"cell_types": (cell_type,)}
-            try:
-                for a in tab["analyses"]:
-                    batch.add(analyses[a].run(img, cfgs[a], **kwargs))
-            except ModelUnavailable as e:
-                log.exception("Model unavailable")
-                batch.warn(e.args[0])
-            except Exception:
-                log.exception("Analysis failed for %s", f)
-                batch.warn("warn_unexpected_error")
-            batch.end()
+            for s in stacks:
+                sample = (samples.get(s.name) or dict(zip(SAMPLE_COLUMNS, sample_row(s)))) if tab.get("samples") else None
+                if sample is None:
+                    batch.begin(f, s.name)
+                elif not sample["analyse"]:
+                    continue
+                else:  # table values replace the file's; empty pixel size = Advanced Settings value
+                    s = dataclasses.replace(s, px_um=number(sample["px_um"]) or default_px, z_um=number(sample["z_um"]))
+                    batch.begin(f, s.name, {k: text(sample[k]) for k in ("group", "larva")},
+                                {"layers": len(s.planes), "px_um": s.px_um, "z_um": s.z_um})
+                if len(s.planes) > 1 and not all(analyses[a].stacks for a in tab["analyses"]):
+                    batch.warn("warn_stack_needs_profile",
+                               profile=t(f"profile_{stack_profile(names, tab['analyses'])}", lang))
+                    continue
+                kwargs = {}
+                if cell_type:
+                    detected = stained_cell_type(s.planes[0])
+                    if detected and detected != cell_type:  # put in the other box: count what it shows
+                        batch.warn(f"warn_upload_is_{detected}")
+                        cell_type = detected
+                    kwargs = {"cell_types": (cell_type,)}
+                try:
+                    for a in tab["analyses"]:
+                        cfg = cfgs[a] if not s.px_um or "um_conversion" not in cfgs[a] else \
+                            {**cfgs[a], "um_conversion": s.px_um}
+                        batch.add(analyses[a].run(s if analyses[a].stacks else s.planes[0], cfg, **kwargs))
+                except ModelUnavailable as e:
+                    log.exception("Model unavailable")
+                    batch.warn(e.args[0])
+                except Exception:
+                    log.exception("Analysis failed for %s", s.name)
+                    batch.warn("warn_unexpected_error")
+                batch.end()
         out = batch.outputs(tab["prefix"])
         return [out[k] for k in tab["outputs"]]
     return run
@@ -310,13 +402,20 @@ def build_tab(tr, lang, tab):
         with gr.Row():
             with gr.Column(scale=4):
                 with gr.Row():
-                    files = [tr(gr.File, label, file_count="multiple", file_types=IMAGE_TYPES, min_width=240)
+                    file_types = PLAIN_TYPES + (STACK_TYPES if tab.get("samples") else [])
+                    files = [tr(gr.File, label, file_count="multiple", file_types=file_types, min_width=240)
                              for label, _ in tab.get("uploads", UPLOAD_ANY)]
                 preview = tr(gr.Gallery, "preview", columns=4, height=150, object_fit="contain",
                              elem_classes="fit-gallery", interactive=False)
             button = tr(gr.Button, tab["button"], prop="value", variant="primary", scale=0)
+        samples = []
+        if tab.get("samples"):
+            samples = [tr(gr.Dataframe, "samples", headers=sample_headers(tr.lang), datatype=SAMPLE_TYPES,
+                          static_columns=SAMPLE_STATIC, interactive=True, visible=False, column_count=len(SAMPLE_COLUMNS)),
+                       gr.Markdown(""), gr.State([])]  # table, notes, notes kept for re-rendering
         for box in files:
-            box.change(preview_uploads, inputs=files, outputs=[preview])
+            box.change(inspect_uploads(tab, names), inputs=[lang, profile, *files],
+                       outputs=[preview, *samples, profile][:5 if samples else 1])
 
         panels, settings = {}, []
         with tr(gr.Accordion, "advanced", open=False):
@@ -342,9 +441,12 @@ def build_tab(tr, lang, tab):
                 outputs["csv"] = tr(gr.File, "csv", file_count="multiple")
             outputs["zip"] = tr(gr.File, "zip")
 
-        button.click(make_handler(tab, names), inputs=[lang, profile, *files] + settings,
+        button.click(make_handler(tab, names), inputs=[lang, profile, *files, *samples[:1]] + settings,
                      outputs=[outputs[k] for k in tab["outputs"]])
         lang.change(describe, inputs=[lang, profile], outputs=[description])
+        if samples:  # headers follow the language; the run reads the columns by position (SAMPLE_COLUMNS)
+            lang.change(lambda lang, df, notes: (df.set_axis(sample_headers(lang), axis=1), render_notes(lang, notes)),
+                        inputs=[lang, samples[0], samples[2]], outputs=samples[:2])
         profile.change(describe, inputs=[lang, profile], outputs=[description])
         profile.change(lambda selected: [gr.update(visible=name == selected) for name in panels],
                        inputs=[profile], outputs=list(panels.values()))

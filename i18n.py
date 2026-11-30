@@ -32,6 +32,13 @@ STRINGS = {
     "upload": {"en": "Upload Images", "zh": "上傳影像"},
     "upload_neutrophil": {"en": "Green images (neutrophils)", "zh": "綠色影像（嗜中性球）"},
     "upload_macrophage": {"en": "Red images (macrophages)", "zh": "紅色影像（巨噬細胞）"},
+    "upload_stacks": {"en": "Upload Images (.lif or zipped LAS X export also accepted)",
+                      "zh": "上傳影像（也接受 .lif 或壓縮的 LAS X 匯出資料夾）"},
+    "samples": {"en": "Images to analyze", "zh": "要分析的影像"},
+    "samples_hint": {
+        "en": "Pixel size and z step are read from Leica files; an empty pixel size uses the value in Advanced Settings. "
+              "Group and larva are filled in from the file name and can be edited.",
+        "zh": "像素大小與層距會從 Leica 檔案讀出；像素大小留空時使用進階設定中的數值。組別與幼魚編號依檔名自動填入，可直接修改。"},
     "preview": {"en": "Image Preview", "zh": "影像預覽"},
     "advanced": {"en": "Advanced Settings", "zh": "進階設定"},
     "results": {"en": "Results", "zh": "分析結果"},
@@ -84,10 +91,31 @@ STRINGS = {
     "cap_cells_nuclei": {"en": "Cells and nuclei ({n} cells) · {name}", "zh": "細胞與細胞核分割（{n} 個細胞）· {name}"},
     "cap_all_nuclei": {"en": "All detected nuclei ({n}) · {name}", "zh": "所有偵測到的細胞核（{n}）· {name}"},
     "cap_cell": {"en": "#{id} · {name}", "zh": "#{id} · {name}"},
+    "cap_depth": {"en": "Nuclei coloured by depth (display only) · {name}", "zh": "細胞核依深度上色（僅供檢視）· {name}"},
+    "cap_orthogonal": {"en": "Orthogonal views at layer z{z} · {name}", "zh": "正交切面（第 z{z} 層）· {name}"},
 
     # Warnings
     "warnings": {"en": "### ⚠ Warnings", "zh": "### ⚠ 注意"},
     "warn_read_failed": {"en": "This file could not be opened as an image.", "zh": "無法開啟此影像檔。"},
+    "warn_stack_needs_profile": {"en": "Images with several layers can only be analyzed with {profile}.",
+                                 "zh": "多層影像只能使用「{profile}」分析。"},
+
+    # Notes on uploaded images
+    "hint_switched_profile": {"en": "Images with several layers are analyzed with {profile}, so it has been selected.",
+                              "zh": "多層影像需使用「{profile}」分析，已自動切換。"},
+    "hint_layers_time": {"en": "{n} layers: each layer is analyzed, so this takes about {n} times as long as one image.",
+                         "zh": "共 {n} 層，每層都會分析，所需時間約為單張影像的 {n} 倍。"},
+    "hint_missing_layers": {"en": "{n} layer(s) could not be read and are left blank.",
+                            "zh": "有 {n} 層無法讀取，以空白代替。"},
+    "hint_unused_channels": {"en": "Channels shown as {luts} are not blue, green or red and are not used.",
+                             "zh": "顯示顏色為 {luts} 的通道不是藍、綠、紅，不會用於分析。"},
+    "hint_z_step": {
+        "en": "The layers are {z} µm apart (recommended: {max} µm or less). A nucleus may appear in only a few layers, "
+              "so its largest section may be missed and sizes underestimated.",
+        "zh": "層距 {z} µm（建議 {max} µm 以下）。每顆細胞核可能只被拍到少數幾層，可能錯過最大截面而低估大小。"},
+    "hint_objective_na": {
+        "en": "The objective ({objective}, NA {na}) blurs cells in depth (recommended: NA {min} or higher, e.g. 40x/1.1).",
+        "zh": "此物鏡（{objective}，NA {na}）在深度方向較模糊（建議 NA {min} 以上，例如 40x/1.1）。"},
     "warn_upload_is_neutrophil": {"en": "This is a green image, so neutrophils were counted.",
                                   "zh": "這是綠色影像，已改算嗜中性球。"},
     "warn_upload_is_macrophage": {"en": "This is a red image, so macrophages were counted.",
@@ -123,6 +151,18 @@ STRINGS = {
     # Table columns (CSV files keep the English column keys)
     "col_profile": {"en": "Method", "zh": "分析方法"},
     "col_filename": {"en": "File", "zh": "檔名"},
+    "col_series": {"en": "Image", "zh": "影像"},
+    "col_name": {"en": "Image", "zh": "影像"},
+    "col_layers": {"en": "Layers", "zh": "層數"},
+    "col_px_um": {"en": "Pixel size (µm)", "zh": "像素大小 (µm)"},
+    "col_z_um": {"en": "Z step (µm)", "zh": "層距 (µm)"},
+    "col_objective": {"en": "Objective", "zh": "物鏡"},
+    "col_analyse": {"en": "Analyze", "zh": "分析"},
+    "col_group": {"en": "Group", "zh": "組別"},
+    "col_larva": {"en": "Larva", "zh": "幼魚"},
+    "col_z_layer": {"en": "Measured layer (z)", "zh": "測量層 (z)"},
+    "col_depth_um": {"en": "Depth (µm)", "zh": "深度 (µm)"},
+    "col_n_layers": {"en": "Layers with nucleus", "zh": "細胞核跨越層數"},
     "col_result_image": {"en": "Result image", "zh": "結果圖"},
     "col_cell_type": {"en": "Cell type", "zh": "細胞類型"},
     "col_cell_id": {"en": "ID", "zh": "編號"},
@@ -146,6 +186,7 @@ STRINGS = {
     "col_n_excluded_dim": {"en": "Excluded: out of focus", "zh": "排除：失焦過暗"},
     "col_n_excluded_nucleus": {"en": "Excluded: not exactly one nucleus", "zh": "排除：細胞核數不為 1"},
     "col_n_excluded_nucleus_only": {"en": "Excluded: outline around nucleus only", "zh": "排除：外框只圈到細胞核"},
+    "col_n_excluded_stack_end": {"en": "Excluded: largest in first/last layer", "zh": "排除：最大截面在第一或最後一層"},
     "col_median_nc_ratio": {"en": "Median N/C ratio", "zh": "核質比中位數"},
     "col_n_candidates": {"en": "Nuclei found", "zh": "偵測到的細胞核數"},
     "col_n_cells": {"en": "Cells analyzed", "zh": "有效細胞數"},
