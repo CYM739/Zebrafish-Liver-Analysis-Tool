@@ -20,6 +20,7 @@ from i18n import LANGUAGES, localize_columns, t
 from profiles import DEFAULT_PROFILE, PROFILES, offered
 from profiles.base import BOOL, COUNT_STAINS, HSV, ModelUnavailable
 from stack import PLAIN_TYPES, STACK_TYPES, load
+from superplot import larva_table, superplot
 
 CONFIG = get_config()
 APP_CFG = CONFIG["app"]
@@ -209,10 +210,17 @@ class Batch:
         if key:
             self.warnings.append(f"**{self.filename}**: {self.t(key, **kwargs)}")
 
-    def outputs(self, prefix):
-        """Write CSVs, the settings used and the zip; return everything a tab can display."""
-        tables = {"summary": pd.DataFrame(self.summary).round(4),
-                  "cells": pd.DataFrame(self.details).round(4)}
+    def outputs(self, prefix, plots=None):
+        """Write CSVs, the settings used and the zip; return everything a tab can display.
+        plots: {per-cell metric: axis label} to draw as SuperPlots, with a per-larva CSV (needs group and larva)."""
+        cells = pd.DataFrame(self.details)
+        tables = {"summary": pd.DataFrame(self.summary).round(4), "cells": cells.round(4)}
+        plots = {m: label for m, label in (plots or {}).items() if m in cells and "larva" in cells}
+        if plots:
+            tables["larvae"] = larva_table(cells, plots).round(4)
+            for metric, label in plots.items():
+                path = superplot(cells, metric, label, self.dir / f"{prefix}_superplot_{metric}.png")
+                self.gallery.append((path, self.t("cap_superplot", what=self.t(f"col_{metric}"))))
         csvs = []
         for name, df in tables.items():
             if not df.empty:
@@ -243,6 +251,7 @@ class Batch:
 # "uploads": (label i18n key, cell type) per upload box. A box with a cell type takes single-stain images
 # whose cells are all of that type (passed to "count" as cell_types); None = any image, every analysis.
 # "samples": the tab takes z-stacks (.lif, zipped LAS X exports) too, with a sample table (see SAMPLE_COLUMNS).
+# "plots": per-cell metrics drawn as SuperPlots by group and larva, with their axis labels (English, for papers).
 UPLOAD_ANY = (("upload", None),)
 TABS = [
     {"label": "tab_count", "button": "btn_count", "analyses": ["count"], "prefix": "counting", "columns": 2,
@@ -252,6 +261,7 @@ TABS = [
      "outputs": ["warnings", "gallery", "zip"]},
     {"label": "tab_cell", "button": "btn_cell", "analyses": ["cell"], "prefix": "cell_ratio", "columns": 2,
      "uploads": (("upload_stacks", None),), "samples": True,
+     "plots": {"nc_ratio": "N/C ratio", "nuclear_area_um2": "Nuclear area (µm²)"},
      "outputs": ["warnings", "gallery", "crops", "summary", "details", "csv", "zip"]},
     {"label": "tab_combined", "button": "btn_combined", "analyses": ["boundary", "count"], "prefix": "combined",
      "columns": 3, "outputs": ["warnings", "gallery", "summary", "details", "csv", "zip"]},
@@ -314,7 +324,7 @@ def make_handler(tab, names):
                     log.exception("Analysis failed for %s", s.name)
                     batch.warn("warn_unexpected_error")
                 batch.end()
-        out = batch.outputs(tab["prefix"])
+        out = batch.outputs(tab["prefix"], tab.get("plots"))
         return [out[k] for k in tab["outputs"]]
     return run
 

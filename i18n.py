@@ -91,6 +91,7 @@ STRINGS = {
     "cap_cells_nuclei": {"en": "Cells and nuclei ({n} cells) · {name}", "zh": "細胞與細胞核分割（{n} 個細胞）· {name}"},
     "cap_all_nuclei": {"en": "All detected nuclei ({n}) · {name}", "zh": "所有偵測到的細胞核（{n}）· {name}"},
     "cap_cell": {"en": "#{id} · {name}", "zh": "#{id} · {name}"},
+    "cap_superplot": {"en": "SuperPlot: {what} by group and larva", "zh": "SuperPlot：各組各幼魚的{what}"},
     "cap_depth": {"en": "Nuclei coloured by depth (display only) · {name}", "zh": "細胞核依深度上色（僅供檢視）· {name}"},
     "cap_orthogonal": {"en": "Orthogonal views at layer z{z} · {name}", "zh": "正交切面（第 z{z} 層）· {name}"},
 

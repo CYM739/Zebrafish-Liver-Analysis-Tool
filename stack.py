@@ -126,7 +126,7 @@ def _export(path):
             meta = _leica(ET.fromstring(zf.read(xml))) if xml in names else \
                 {"px_um": None, "z_um": None, "luts": [], "objective": None, "na": None}
             label = PurePosixPath(folder).name or Path(path).stem
-            label = label if per_folder[folder] == 1 else f"{label}_{name}"
+            label = Path(path).stem if len(series) == 1 else label if per_folder[folder] == 1 else f"{label}_{name}"
             layers = sorted({z for z, _, _ in files})
             channels = sorted({c for _, c, _ in files if c is not None})
             found = {(z, c): m for z, c, m in files}
