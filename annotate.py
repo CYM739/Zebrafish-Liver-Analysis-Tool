@@ -55,7 +55,7 @@ def _stretch(planes):
     return np.clip(planes * (255 / np.maximum(top, 1)), 0, 255).astype(np.uint8)
 
 
-def depth_coded(planes, channel, z_um):
+def depth_coded(planes, channel, z_um, z_offset=0):
     """Max projection of one channel with each layer coloured by its depth (turbo colour map), above a depth scale."""
     colours = cv2.applyColorMap(np.linspace(0, 255, len(planes)).astype(np.uint8)[:, None], cv2.COLORMAP_TURBO)
     layers = _stretch(planes[..., channel:channel + 1]).astype(np.float32) / 255
@@ -63,9 +63,10 @@ def depth_coded(planes, channel, z_um):
     h, w = out.shape[:2]
     bar_h = max(h // 25, 12)
     bar = cv2.resize(colours.transpose(1, 0, 2), (w, bar_h), interpolation=cv2.INTER_NEAREST)
-    deepest = f"{(len(planes) - 1) * z_um:.0f} um" if z_um else f"z{len(planes) - 1}"
+    shallowest = f"{z_offset * z_um:.0f} um" if z_um else f"z{z_offset}"
+    deepest = f"{(z_offset + len(planes) - 1) * z_um:.0f} um" if z_um else f"z{z_offset + len(planes) - 1}"
     scale = np.full((bar_h * 2, w, 3), 255, np.uint8)
-    for text, x, align in (("0" + (" um" if z_um else ""), 4, 0), (deepest, w - 4, 1)):
+    for text, x, align in ((shallowest, 4, 0), (deepest, w - 4, 1)):
         (tw, th), _ = cv2.getTextSize(text, _FONT, bar_h / 25, 1)
         cv2.putText(scale, text, (x - align * tw, bar_h + th // 2), _FONT, bar_h / 25, (0, 0, 0), 1, cv2.LINE_AA)
     return np.vstack([out, bar, scale])

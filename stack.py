@@ -37,6 +37,7 @@ class Stack:
     na: float | None = None
     unused: tuple = ()        # LUT names of channels with no blue / green / red place
     missing: int = 0          # layers that could not be read (left black)
+    z_offset: int = 0         # original 0-based index of planes[0] when sliced
 
 
 def read_image(path):

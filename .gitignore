@@ -8,3 +8,4 @@ gradio.log
 /.python/
 /models/
 /.hf/
+/presets.json

@@ -17,8 +17,11 @@ _CELL_TYPES = (  # (cell type, count_cells key, its result image, caption)
 def count(img, cfg, cell_types=tuple(COUNT_STAINS)):
     r = count_cells(img, cfg)
     kinds = [k for k in _CELL_TYPES if k[0] in cell_types]
+    images = [(key, caption, r[image], {"n": len(r[key])}) for _, key, image, caption in kinds]
+    if len(kinds) == 1:
+        images.append(("original", "cap_original", img, {}))
     return result(
-        images=[(key, caption, r[image], {"n": len(r[key])}) for _, key, image, caption in kinds],
+        images=images,
         cells=[{"image": key, "cell_type": cell_type, **c} for cell_type, key, _, _ in kinds for c in r[key]],
         summary={f"{cell_type}_count": len(r[key]) for cell_type, key, _, _ in kinds},
         warning=r["warning"])
@@ -26,7 +29,8 @@ def count(img, cfg, cell_types=tuple(COUNT_STAINS)):
 
 def boundary(img, cfg):
     r = detect_boundary(img, cfg)
-    return result(images=[("boundary", "cap_boundary", r["output_img"], {})], warning=r["warning"])
+    return result(images=[("boundary", "cap_boundary", r["output_img"], {}),
+                          ("original", "cap_original", img, {})], warning=r["warning"])
 
 
 @functools.cache
@@ -42,6 +46,7 @@ def cell(img, cfg):
     r = analyze_cells(img, _models(), cfg)
     return result(
         images=[("segmentation", "cap_segmentation", r["annotated_img"], {"n": len(r["cells"])}),
+                ("original", "cap_original", img, {}),
                 ("all_nuclei", "cap_all_nuclei", r["all_circles_img"], {"n": r["n_candidates"]})],
         cells=[{"image": "segmentation", **c} for c in r["cells"]],
         crops=r["cell_gallery"],

@@ -18,6 +18,7 @@ from PIL import Image
 
 from config import get_config, merge_overrides, profile_config
 from i18n import LANGUAGES, localize_columns, t
+from presets import DEFAULT_PRESET, PresetStore
 from profiles import DEFAULT_PROFILE, PROFILES, offered
 from profiles.base import BOOL, COUNT_STAINS, HSV, ModelUnavailable
 from stack import PLAIN_TYPES, STACK_TYPES, load
@@ -28,6 +29,7 @@ CONFIG = get_config()
 APP_CFG = CONFIG["app"]
 RETENTION_S = APP_CFG["result_retention_minutes"] * 60
 HSV_MAX = (179, 255, 255)  # 8-bit OpenCV hue only spans 0-179
+PRESETS = PresetStore()
 log = logging.getLogger(__name__)
 
 _TMPDIR = Path(tempfile.mkdtemp(prefix="nhri_"))
@@ -69,9 +71,9 @@ def load_unique(path, taken):
 
 # Sample table of tabs with "samples": one row per stack, in upload order. Read-only columns come from the file;
 # empty pixel size falls back to the Advanced Settings value. Group and larva are pre-filled from the name.
-SAMPLE_COLUMNS = ("name", "layers", "px_um", "z_um", "objective", "analyse", "group", "larva")
-SAMPLE_TYPES = ["str", "number", "number", "number", "str", "bool", "str", "str"]
-SAMPLE_STATIC = [0, 1, 4]
+SAMPLE_COLUMNS = ("name", "layers", "z_start", "z_end", "px_um", "z_um", "objective", "analyse", "group", "larva")
+SAMPLE_TYPES = ["str", "number", "number", "number", "number", "number", "str", "bool", "str", "str"]
+SAMPLE_STATIC = [0, 1, 6]
 
 
 def number(value):
@@ -83,6 +85,30 @@ def text(value):
     return "" if pd.isna(value) else str(value).strip()
 
 
+def clamp_z_range(z_start, z_end, total):
+    """Clamp 1-based [z_start, z_end] to [1, total] and ensure start <= end."""
+    start = max(1, min(int(number(z_start) or 1), total))
+    end = max(1, min(int(number(z_end) or total), total))
+    return (start, end) if start <= end else (end, start)
+
+
+def apply_z_range(changed, z_start, z_end, df):
+    """Sync the global start/end sliders and update every sample row's z_start / z_end within its layer count."""
+    start, end = int(z_start), int(z_end)
+    if changed == "start" and start > end:
+        end = start
+    elif changed == "end" and end < start:
+        start = end
+    if df is not None and not df.empty:
+        df = df.copy()
+        for i in range(len(df)):
+            total = max(1, int(df.iat[i, 1]))
+            s, e = clamp_z_range(start, end, total)
+            df.iat[i, 2] = s
+            df.iat[i, 3] = e
+    return start, end, df
+
+
 def sample_headers(lang):
     return [t(f"col_{c}", lang) for c in SAMPLE_COLUMNS]
 
@@ -90,7 +116,8 @@ def sample_headers(lang):
 def sample_row(s):
     m = re.fullmatch(APP_CFG["sample_pattern"], s.name)
     rounded = lambda v, n: round(v, n) if v else None
-    return [s.name, len(s.planes), rounded(s.px_um, 4), rounded(s.z_um, 2), s.objective or "", True,
+    n_layers = len(s.planes)
+    return [s.name, n_layers, 1, n_layers, rounded(s.px_um, 4), rounded(s.z_um, 2), s.objective or "", True,
             m["group"] if m else "", m["larva"] if m else ""]
 
 
@@ -160,34 +187,56 @@ def inspect_uploads(tab, names):
         if not tab.get("samples"):
             return [previews, *ready]
         target = stack_profile(names, tab["analyses"])
-        switch = target and target != profile and any(layers > 1 for _, layers, *_ in rows)
+        max_layers = max((row[1] for row in rows), default=1)
+        switch = target and target != profile and max_layers > 1
         notes = notes if rows else []
         table = pd.DataFrame(rows, columns=sample_headers(lang)) if rows else None
+        has_stacks = max_layers > 1
+        slider_max = max(max_layers, 2)
         return [previews, gr.update(value=table, visible=bool(rows)), render_notes(lang, notes), notes,
+                gr.update(visible=has_stacks),
+                gr.update(minimum=1, maximum=slider_max, value=1),
+                gr.update(minimum=1, maximum=slider_max, value=slider_max),
                 gr.update(value=target) if switch else gr.update(), *ready]
     return inspect
 
 
 def parse_settings(spec, defaults, values):
     """Inverse of build_settings: consume UI values from an iterator into a config dict."""
-    overrides = {}
+    overrides, scalars = {}, []
     for key, _, kind in spec:
         if kind == HSV:
             for bound in ("lower", "upper"):
                 overrides[f"{key}_{bound}"] = [int(next(values)) for _ in range(3)]
         else:
-            value = next(values)  # None (cleared number box) falls back to the config default
-            overrides[key] = None if value is None else type(defaults[key])(value)
+            scalars.append(key)
+    for key in scalars:
+        value = next(values)  # None (cleared number box) falls back to the config default
+        overrides[key] = None if value is None else type(defaults[key])(value)
     return merge_overrides(defaults, overrides)
+
+
+def flatten_settings(spec, cfg):
+    """Convert one analysis's config dict into UI component values, in build_settings order."""
+    values, scalars = [], []
+    for key, _, kind in spec:
+        if kind == HSV:
+            for bound in ("lower", "upper"):
+                values.extend(min(int(v), mx) for v, mx in zip(cfg[f"{key}_{bound}"], HSV_MAX))
+        else:
+            scalars.append(key)
+    values.extend(cfg[key] for key in scalars)
+    return values
 
 
 class Batch:
     """Collects the outputs of one analysis run."""
 
-    def __init__(self, lang, profile, settings):
+    def __init__(self, lang, profile, settings, preset=DEFAULT_PRESET):
         self.lang = lang
         self.profile = profile
         self.settings = settings
+        self.preset = None if preset == DEFAULT_PRESET else preset
         self.dir = new_run_dir()
         self.gallery, self.crops, self.summary, self.details, self.warnings = [], [], [], [], []
 
@@ -258,9 +307,10 @@ class Batch:
         if files:
             report("stage_zip", n=len(files), slow_ok=120)
             settings_path = self.dir / f"{prefix}_settings.json"
-            settings_path.write_text(json.dumps({"profile": self.profile, "device": device_name() or "CPU",
-                                                 "settings": self.settings},
-                                                indent=2, ensure_ascii=False), encoding="utf-8")
+            settings_meta = {"profile": self.profile, "device": device_name() or "CPU", "settings": self.settings}
+            if self.preset:
+                settings_meta["preset"] = self.preset
+            settings_path.write_text(json.dumps(settings_meta, indent=2, ensure_ascii=False), encoding="utf-8")
             zip_path = str(self.dir / f"{prefix}_results.zip")
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
                 for p in files + [str(settings_path)]:
@@ -300,22 +350,27 @@ def make_handler(tab, names):
     uploads = tab.get("uploads", UPLOAD_ANY)
 
     def run(lang, profile, *inputs, progress=gr.Progress()):
-        # Inputs: one file list per upload box, the sample table on tabs with samples, then settings for every
-        # offered profile (see build_tab); keep only the selected profile's settings
+        # Inputs: one file list per upload box, the sample table on tabs with samples, active preset per profile,
+        # then settings for every offered profile (see build_tab); keep only the selected profile's settings
         jobs = [(f, cell_type) for (_, cell_type), files in zip(uploads, inputs) for f in files or []]
         values = iter(inputs[len(uploads):])
         table = next(values) if tab.get("samples") else None
         samples = {} if table is None else \
             {row[0]: dict(zip(SAMPLE_COLUMNS, row)) for row in table.itertuples(index=False)}
+        selected_presets = {name: next(values) for name in names}
         cfgs = {name: {a: parse_settings(PROFILES[name].ANALYSES[a].settings, profile_config(name, a), values)
                        for a in tab["analyses"]}
                 for name in names}[profile]
-        batch = Batch(lang, profile, cfgs)
+        batch = Batch(lang, profile, cfgs, preset=selected_presets[profile])
         analyses = PROFILES[profile].ANALYSES
         default_px = next((c["um_conversion"] for c in cfgs.values() if "um_conversion" in c), None)
         taken = set()
-        # Work units: one per layer to analyze (from the sample table), else one per file
-        units = sum(int(row["layers"]) for row in samples.values() if row["analyse"]) or len(jobs)
+        # Work units: one per selected layer to analyze (from the sample table), else one per file
+        def selected_layers(row):
+            total = max(1, int(row["layers"]))
+            s, e = clamp_z_range(row["z_start"], row["z_end"], total)
+            return e - s + 1
+        units = sum(selected_layers(row) for row in samples.values() if row["analyse"]) or len(jobs)
         with make_tracker(progress, lang, units, uses_model="cell" in tab["analyses"]) as tracker:
             for file_number, (f, cell_type) in enumerate(jobs, 1):
                 file_label = batch.t("progress_file", i=file_number, n=len(jobs), name=Path(f).name)
@@ -333,7 +388,9 @@ def make_handler(tab, names):
                     elif not sample["analyse"]:
                         continue
                     else:  # table values replace the file's; empty pixel size = Advanced Settings value
-                        s = dataclasses.replace(s, px_um=number(sample["px_um"]) or default_px,
+                        z_start, z_end = clamp_z_range(sample["z_start"], sample["z_end"], len(s.planes))
+                        s = dataclasses.replace(s, planes=s.planes[z_start - 1 : z_end], z_offset=z_start - 1,
+                                                px_um=number(sample["px_um"]) or default_px,
                                                 z_um=number(sample["z_um"]))
                         batch.begin(f, s.name, {k: text(sample[k]) for k in ("group", "larva")},
                                     {"layers": len(s.planes), "px_um": s.px_um, "z_um": s.z_um})
@@ -487,6 +544,66 @@ def describe(lang, profile):
     return t(f"profile_desc_{profile}", lang)
 
 
+def preset_choices(scope, lang):
+    return [(t("preset_default", lang), DEFAULT_PRESET)] + [(n, n) for n in PRESETS.list_names(scope)]
+
+
+def build_preset_bar(tr, scope):
+    """Preset selector, save and delete controls at the top of an Advanced Settings panel."""
+    with gr.Row():
+        dropdown = tr.add(
+            gr.Dropdown,
+            lambda l, sc=scope: {"label": t("preset", l), "choices": preset_choices(sc, l)},
+            value=DEFAULT_PRESET, scale=2, min_width=180,
+        )
+        name_box = tr(gr.Textbox, "preset_name", scale=2, min_width=160)
+        save_btn = tr(gr.Button, "preset_save", prop="value", scale=0, min_width=80)
+        delete_btn = tr(gr.Button, "preset_delete", prop="value", variant="stop", scale=0, min_width=80)
+    return dropdown, name_box, save_btn, delete_btn
+
+
+def wire_preset_bar(controls, lang, scope, analyses, profile_name, panel_settings):
+    """Bind select / save / delete handlers for one (tab, profile) preset bar."""
+    dropdown, name_box, save_btn, delete_btn = controls
+
+    def values_for(selected):
+        saved = PRESETS.get(scope, selected) or {}
+        flat = []
+        for a in analyses:
+            cfg = merge_overrides(profile_config(profile_name, a), saved.get(a))
+            flat.extend(flatten_settings(PROFILES[profile_name].ANALYSES[a].settings, cfg))
+        return flat
+
+    def on_select(selected):
+        label = "" if selected == DEFAULT_PRESET else selected
+        return [label, *values_for(selected)]
+
+    def on_save(cur_lang, raw_name, *vals):
+        clean = (raw_name or "").strip()
+        if not clean or clean == DEFAULT_PRESET:
+            gr.Warning(t("preset_name_required", cur_lang))
+            return gr.update(), gr.update()
+        it = iter(vals)
+        parsed = {a: parse_settings(PROFILES[profile_name].ANALYSES[a].settings, profile_config(profile_name, a), it)
+                  for a in analyses}
+        saved_name = PRESETS.save(scope, clean, parsed)
+        gr.Info(t("preset_saved", cur_lang, name=saved_name))
+        return gr.update(choices=preset_choices(scope, cur_lang), value=saved_name), saved_name
+
+    def on_delete(cur_lang, selected):
+        if not selected or selected == DEFAULT_PRESET:
+            gr.Warning(t("preset_cannot_delete_default", cur_lang))
+            return [gr.update(), gr.update()] + [gr.update()] * len(panel_settings)
+        PRESETS.delete(scope, selected)
+        gr.Info(t("preset_deleted", cur_lang, name=selected))
+        return [gr.update(choices=preset_choices(scope, cur_lang), value=DEFAULT_PRESET),
+                "", *values_for(DEFAULT_PRESET)]
+
+    dropdown.input(on_select, inputs=[dropdown], outputs=[name_box, *panel_settings])
+    save_btn.click(on_save, inputs=[lang, name_box, *panel_settings], outputs=[dropdown, name_box])
+    delete_btn.click(on_delete, inputs=[lang, dropdown], outputs=[dropdown, name_box, *panel_settings])
+
+
 def build_tab(tr, lang, tab):
     names = offered(tab["analyses"])
     with tr(gr.Tab, tab["label"]):
@@ -506,25 +623,39 @@ def build_tab(tr, lang, tab):
                              elem_classes="fit-gallery", interactive=False)
             button = tr(gr.Button, tab["button"], prop="value", variant="primary", scale=0)
         status = [gr.Markdown(""), gr.State([])]  # upload / run status line and its notes, kept for re-rendering
-        samples = []
+        samples, z_controls = [], []
         if tab.get("samples"):
+            with gr.Row(visible=False) as z_row:
+                z_start = tr(gr.Slider, "z_start_range", minimum=1, maximum=2, value=1, step=1)
+                z_end = tr(gr.Slider, "z_end_range", minimum=1, maximum=2, value=2, step=1)
+            z_controls = [z_row, z_start, z_end]
             samples = [tr(gr.Dataframe, "samples", headers=sample_headers(tr.lang), datatype=SAMPLE_TYPES,
                           static_columns=SAMPLE_STATIC, interactive=True, visible=False, column_count=len(SAMPLE_COLUMNS)),
                        gr.Markdown(""), gr.State([])]  # table, notes, notes kept for re-rendering
+            z_start.input(lambda s, e, df: apply_z_range("start", s, e, df),
+                          inputs=[z_start, z_end, samples[0]], outputs=[z_start, z_end, samples[0]])
+            z_end.input(lambda s, e, df: apply_z_range("end", s, e, df),
+                        inputs=[z_start, z_end, samples[0]], outputs=[z_start, z_end, samples[0]])
         for box in files:
             # Progress covers the preview only: on the sample table, hidden until now, it could stay on screen
             box.change(inspect_uploads(tab, names), inputs=[lang, profile, *files],
-                       outputs=[preview, *(samples + [profile] if samples else []), *status],
+                       outputs=[preview, *(samples + z_controls + [profile] if samples else []), *status],
                        show_progress_on=[preview])
 
-        panels, settings = {}, []
+        panels, preset_dds, settings = {}, [], []
         with tr(gr.Accordion, "advanced", open=False):
             for name in names:
                 with gr.Column(visible=name == DEFAULT_PROFILE) as panels[name]:
+                    scope = f"{tab['prefix']}:{name}"
+                    preset_controls = build_preset_bar(tr, scope)
+                    panel_settings = []
                     for a in tab["analyses"]:
                         if len(tab["analyses"]) > 1:
                             tr(gr.Markdown, f"section_{a}", prop="value")
-                        settings += build_settings(tr, PROFILES[name].ANALYSES[a].settings, profile_config(name, a))
+                        panel_settings += build_settings(tr, PROFILES[name].ANALYSES[a].settings, profile_config(name, a))
+                    wire_preset_bar(preset_controls, lang, scope, tab["analyses"], name, panel_settings)
+                    preset_dds.append(preset_controls[0])
+                    settings += panel_settings
 
         outputs = {
             "warnings": gr.Markdown(""),
@@ -544,7 +675,7 @@ def build_tab(tr, lang, tab):
         quiet = {"queue": False, "show_progress": "hidden"}
         running = [(None, "run_hint", {})]
         button.click(lambda lang: (render_notes(lang, running), running), inputs=[lang], outputs=status, **quiet
-                     ).then(make_handler(tab, names), inputs=[lang, profile, *files, *samples[:1]] + settings,
+                     ).then(make_handler(tab, names), inputs=[lang, profile, *files, *samples[:1], *preset_dds] + settings,
                             outputs=[outputs[k] for k in tab["outputs"]]
                             ).then(lambda: ("", []), outputs=status, **quiet)
         lang.change(render_notes, inputs=[lang, status[1]], outputs=[status[0]])

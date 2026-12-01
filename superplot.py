@@ -20,8 +20,12 @@ def _identified(cells):
     """Per-cell table with blank larvae replaced by their image (each image counts once) and blank groups by
     "Ungrouped"."""
     image = cells["series"].fillna(cells["filename"]) if "series" in cells else cells["filename"]
-    return cells.assign(group=cells["group"].replace("", np.nan).fillna(_UNGROUPED).astype(str),
-                        larva=cells["larva"].replace("", np.nan).fillna(image).astype(str))
+    group = cells["group"].astype(object)
+    larva = cells["larva"].astype(object)
+    return cells.assign(
+        group=group.where(group.notna() & (group != ""), _UNGROUPED).astype(str),
+        larva=larva.where(larva.notna() & (larva != ""), image).astype(str),
+    )
 
 
 def larva_table(cells, metrics):

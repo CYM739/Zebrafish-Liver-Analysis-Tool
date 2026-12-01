@@ -118,6 +118,7 @@ def cell(stack, cfg):
     or last layer may extend beyond the stack and is skipped."""
     model = _model(cfg["model"])
     planes = stack.planes
+    z_offset = stack.z_offset
     single, last = len(planes) == 1, len(planes) - 1
     cells, nuclei = map(np.stack, zip(*(_layer(model, img, cfg, z, len(planes)) for z, img in enumerate(planes))))
     if not single:
@@ -128,8 +129,10 @@ def cell(stack, cfg):
     largest = area.argmax(axis=0)
 
     vis = planes.max(axis=0)  # a single image's own plane; a stack's max projection, for display only
+    orig = vis.copy()
     if not cells.any():
-        return result(images=[("segmentation", "cap_cells_nuclei", vis, {"n": 0})],
+        return result(images=[("segmentation", "cap_cells_nuclei", vis, {"n": 0}),
+                              ("original", "cap_original", orig, {})],
                       summary={"n_segmented": 0, "n_cells": 0}, warning="warn_no_cells_found")
 
     um2 = cfg["um_conversion"] ** 2
@@ -173,8 +176,9 @@ def cell(stack, cfg):
                 continue
             kept.append(label)
             kept_nuclei.append(nucleus)
+            orig_z = z + z_offset
             records.append({"image": "segmentation", "cell_id": len(records) + 1, "x": int(cx), "y": int(cy),
-                            **({} if single else {"z_layer": z, "depth_um": z * stack.z_um if stack.z_um else None,
+                            **({} if single else {"z_layer": orig_z, "depth_um": orig_z * stack.z_um if stack.z_um else None,
                                                   "n_layers": int((area[:, nucleus] > 0).sum())}),
                             "cell_area_um2": cell_px[label] * um2, "nuclear_area_um2": nuclear_px * um2,
                             "cytoplasmic_area_um2": (cell_px[label] - nuclear_px) * um2,
@@ -193,14 +197,16 @@ def cell(stack, cfg):
                                    max(xs.start - _CROP_MARGIN, 0):min(xs.stop + _CROP_MARGIN, w)].copy())
     draw_labels(vis, [(r["cell_id"], (r["x"], r["y"])) for r in records])
 
-    images = [("segmentation", "cap_cells_nuclei", vis, {"n": len(records)})]
+    images = [("segmentation", "cap_cells_nuclei", vis, {"n": len(records)}),
+              ("original", "cap_original", orig, {})]
     if not single:
         report("stage_3d_views", 0.96)
         nucleus_ch = CHANNELS[cfg["nucleus_channel"]]
-        busiest = statistics.mode(r["z_layer"] for r in records) if records else len(planes) // 2
-        images += [("depth", "cap_depth", depth_coded(planes, nucleus_ch, stack.z_um), {}),
+        busiest = statistics.mode(r["z_layer"] - z_offset for r in records) if records else len(planes) // 2
+        images += [("depth", "cap_depth", depth_coded(planes, nucleus_ch, stack.z_um, z_offset), {}),
                    ("orthogonal", "cap_orthogonal",
-                    orthogonal(planes, stack.z_um / cfg["um_conversion"] if stack.z_um else 1, busiest), {"z": busiest})]
+                    orthogonal(planes, stack.z_um / cfg["um_conversion"] if stack.z_um else 1, busiest),
+                    {"z": busiest + z_offset})]
     return result(
         images=images, cells=records, crops=crops,
         summary={"n_segmented": n_seen, "n_cells": len(records), **excluded, **means(records, _MEASUREMENTS),
