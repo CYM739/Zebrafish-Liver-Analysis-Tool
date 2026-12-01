@@ -1,5 +1,7 @@
+import dataclasses
 import json
 import logging
+import re
 import shutil
 import tempfile
 import time
@@ -11,17 +13,20 @@ import cv2
 import gradio as gr
 import numpy as np
 import pandas as pd
+import torch
 from PIL import Image
 
 from config import get_config, merge_overrides, profile_config
 from i18n import LANGUAGES, localize_columns, t
 from profiles import DEFAULT_PROFILE, PROFILES, offered
 from profiles.base import BOOL, COUNT_STAINS, HSV, ModelUnavailable
+from stack import PLAIN_TYPES, STACK_TYPES, load
+from superplot import larva_table, superplot
+from tracker import Tracker, report
 
 CONFIG = get_config()
 APP_CFG = CONFIG["app"]
 RETENTION_S = APP_CFG["result_retention_minutes"] * 60
-IMAGE_TYPES = [".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp"]
 HSV_MAX = (179, 255, 255)  # 8-bit OpenCV hue only spans 0-179
 log = logging.getLogger(__name__)
 
@@ -38,9 +43,84 @@ def new_run_dir():
     return Path(tempfile.mkdtemp(dir=_TMPDIR))
 
 
-def read_uploaded_image(filepath):
-    """Read an image from a Gradio upload path, handling Unicode."""
-    return cv2.imdecode(np.fromfile(filepath, dtype=np.uint8), cv2.IMREAD_COLOR)
+def device_name():
+    """GPU the models run on, or None when they run on the CPU (both profiles choose with this same test)."""
+    return torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
+
+
+def make_tracker(progress, lang, units, uses_model):
+    """Tracker drawing on a Gradio progress bar. Only analyses that run a model name the device and, without a
+    GPU, get the longer stall threshold."""
+    gpu = device_name()
+    device = "" if not uses_model else t("device_gpu", lang, name=gpu) if gpu else t("device_cpu", lang)
+    stall = APP_CFG["stall_warning_cpu_s"] if uses_model and not gpu else APP_CFG["stall_warning_s"]
+    return Tracker(lambda fraction, desc: progress(fraction, desc=desc), lang, units, stall, device)
+
+
+def load_unique(path, taken):
+    """Stacks of one upload (see stack.load), renamed where another upload already took the name; updates taken."""
+    out = []
+    for s in load(path):
+        name = f"{s.name}_{len(taken)}" if s.name in taken else s.name
+        taken.add(name)
+        out.append(dataclasses.replace(s, name=name))
+    return out
+
+
+# Sample table of tabs with "samples": one row per stack, in upload order. Read-only columns come from the file;
+# empty pixel size falls back to the Advanced Settings value. Group and larva are pre-filled from the name.
+SAMPLE_COLUMNS = ("name", "layers", "px_um", "z_um", "objective", "analyse", "group", "larva")
+SAMPLE_TYPES = ["str", "number", "number", "number", "str", "bool", "str", "str"]
+SAMPLE_STATIC = [0, 1, 4]
+
+
+def number(value):
+    """Positive number from an editable table cell, else None (empty cell)."""
+    return float(value) if pd.notna(value) and value != "" and float(value) > 0 else None
+
+
+def text(value):
+    return "" if pd.isna(value) else str(value).strip()
+
+
+def sample_headers(lang):
+    return [t(f"col_{c}", lang) for c in SAMPLE_COLUMNS]
+
+
+def sample_row(s):
+    m = re.fullmatch(APP_CFG["sample_pattern"], s.name)
+    rounded = lambda v, n: round(v, n) if v else None
+    return [s.name, len(s.planes), rounded(s.px_um, 4), rounded(s.z_um, 2), s.objective or "", True,
+            m["group"] if m else "", m["larva"] if m else ""]
+
+
+def acquisition_hints(s):
+    """Notes on one stack's acquisition (config app.z_step_max_um, app.objective_na_min): (image, i18n key, args)."""
+    layered = len(s.planes) > 1
+    hints = [("hint_layers_time", {"n": len(s.planes)}, layered),
+             ("hint_missing_layers", {"n": s.missing}, s.missing),
+             ("hint_unused_channels", {"luts": ", ".join(s.unused)}, s.unused),
+             ("hint_z_step", {"z": f"{s.z_um or 0:.1f}", "max": APP_CFG["z_step_max_um"]},
+              layered and s.z_um and s.z_um > APP_CFG["z_step_max_um"]),
+             ("hint_objective_na", {"na": s.na, "objective": s.objective, "min": APP_CFG["objective_na_min"]},
+              layered and s.na and s.na < APP_CFG["objective_na_min"])]
+    return [(s.name, key, args) for key, args, applies in hints if applies]
+
+
+def render_notes(lang, notes):
+    """Markdown of the upload notes (first one as the intro) in the current language; an arg named "profile" holds
+    a profile name, one named "button" a button's i18n key."""
+    def line(name, key, args):
+        args = {k: t(f"profile_{v}", lang) if k == "profile" else t(v, lang) if k == "button" else v
+                for k, v in args.items()}
+        return (f"**{name}**: " if name else "") + t(key, lang, **args)
+    intro, *items = [line(*n) for n in notes] or [""]
+    return "\n".join([intro] + [f"- {i}" for i in items])
+
+
+def stack_profile(names, analyses):
+    """First of these profiles whose analyses (of one tab) all take z-stacks, or None."""
+    return next((n for n in names if all(PROFILES[n].ANALYSES[a].stacks for a in analyses)), None)
 
 
 def stained_cell_type(img):
@@ -61,18 +141,43 @@ def save_image(img, path):
     return str(path)
 
 
-def preview_uploads(*file_lists):
-    """Convert the files of every upload box (including .tif) to previewable images."""
-    files = [f for files in file_lists for f in files or []]
-    if not files:
-        return []
-    run_dir = new_run_dir()
-    previews = []
-    for i, f in enumerate(files):
-        img = read_uploaded_image(f)
-        if img is not None:
-            previews.append((save_image(img, run_dir / f"preview_{i}.png"), Path(f).name))
-    return previews
+def upload_status(tab, n_images, n_unreadable):
+    """Notes (see render_notes) saying that the uploads have been read and no analysis has started yet."""
+    return ([(None, "upload_ready", {"n": n_images, "button": tab["button"]})] * bool(n_images)
+            + [(None, "upload_unreadable", {"n": n_unreadable})] * bool(n_unreadable))
+
+
+def inspect_uploads(tab, names):
+    """Upload handler: previews (a stack's max projection), the upload status and, on tabs with samples, the sample
+    table, notes on the acquisition, and a switch to a profile that takes z-stacks when one is uploaded."""
+    def inspect(lang, profile, *file_lists, progress=gr.Progress()):
+        run_dir, taken, previews, rows, notes, unreadable = new_run_dir(), set(), [], [], [], 0
+        uploaded = [f for files in file_lists for f in files or []]
+        with make_tracker(progress, lang, len(uploaded), uses_model=False) as tracker:
+            for i, f in enumerate(uploaded, 1):
+                tracker.image([t("progress_file", lang, i=i, n=len(uploaded), name=Path(f).name)], 1)
+                report("stage_read", 0.0)
+                stacks = load_unique(f, taken)
+                unreadable += not stacks
+                for k, s in enumerate(stacks):
+                    report("stage_preview", (k + 0.5) / len(stacks), name=s.name)
+                    previews.append((save_image(s.planes.max(axis=0), run_dir / f"preview_{len(previews)}.png"),
+                                     s.name))
+                    rows.append(sample_row(s))
+                    notes += acquisition_hints(s)
+                tracker.finish_image()
+        status = upload_status(tab, len(previews), unreadable)
+        ready = [render_notes(lang, status), status]
+        if not tab.get("samples"):
+            return [previews, *ready]
+        target = stack_profile(names, tab["analyses"])
+        switch = target and target != profile and any(layers > 1 for _, layers, *_ in rows)
+        notes = ([(None, "samples_hint", {})] + [(None, "hint_switched_profile", {"profile": target})] * bool(switch)
+                 + notes) if rows else []
+        table = pd.DataFrame(rows, columns=sample_headers(lang)) if rows else None
+        return [previews, gr.update(value=table, visible=bool(rows)), render_notes(lang, notes), notes,
+                gr.update(value=target) if switch else gr.update(), *ready]
+    return inspect
 
 
 def parse_settings(spec, defaults, values):
@@ -97,22 +202,22 @@ class Batch:
         self.settings = settings
         self.dir = new_run_dir()
         self.gallery, self.crops, self.summary, self.details, self.warnings = [], [], [], [], []
-        self._stems = set()
 
     def t(self, key, **kwargs):
         return t(key, self.lang, **kwargs)
 
-    def begin(self, src):
-        """Start a new input file; result file names are derived from its (de-duplicated) stem."""
-        self.filename = Path(src).name
-        stem = Path(src).stem
-        self.stem = f"{stem}_{len(self._stems)}" if stem in self._stems else stem
-        self._stems.add(self.stem)
+    def begin(self, src, name, sample=None, image_info=None):
+        """Start a new input image: uploaded file src, unique name (result file names derive from it), sample
+        columns for every row (group, larva) and image_info columns for its summary row only."""
+        self.filename, self.stem = Path(src).name, name
+        self.sample = {**({"series": name} if name != Path(src).stem else {}), **(sample or {})}
+        self.image_info = image_info or {}
         self.row = {}
 
     def end(self):
         if self.row:
-            self.summary.append({"profile": self.profile, "filename": self.filename, **self.row})
+            self.summary.append({"profile": self.profile, "filename": self.filename, **self.sample,
+                                 **self.image_info, **self.row})
 
     def save(self, img, suffix, caption, gallery=None):
         """Save a result image, show it in a gallery and return its file name for the CSV."""
@@ -125,8 +230,10 @@ class Batch:
         names = {suffix: self.save(img, suffix, self.t(caption, name=self.stem, **args))
                  for suffix, caption, img, args in r["images"]}
         crops = r["crops"] or [None] * len(r["cells"])
-        for cell, crop in zip(r["cells"], crops):
-            row = {"profile": self.profile, "filename": self.filename, "result_image": names[cell["image"]]}
+        for i, (cell, crop) in enumerate(zip(r["cells"], crops)):
+            if i % 20 == 0:
+                report("stage_save_cells", i=i + 1, n=len(r["cells"]))
+            row = {"profile": self.profile, "filename": self.filename, **self.sample, "result_image": names[cell["image"]]}
             row.update({k: v for k, v in cell.items() if k != "image"})
             if crop is not None:
                 row["crop_image"] = self.save(crop, f"cell_{cell['cell_id']}",
@@ -139,10 +246,19 @@ class Batch:
         if key:
             self.warnings.append(f"**{self.filename}**: {self.t(key, **kwargs)}")
 
-    def outputs(self, prefix):
-        """Write CSVs, the settings used and the zip; return everything a tab can display."""
-        tables = {"summary": pd.DataFrame(self.summary).round(4),
-                  "cells": pd.DataFrame(self.details).round(4)}
+    def outputs(self, prefix, plots=None):
+        """Write CSVs, the settings used and the zip; return everything a tab can display.
+        plots: {per-cell metric: axis label} to draw as SuperPlots, with a per-larva CSV (needs group and larva)."""
+        report("stage_tables")
+        cells = pd.DataFrame(self.details)
+        tables = {"summary": pd.DataFrame(self.summary).round(4), "cells": cells.round(4)}
+        plots = {m: label for m, label in (plots or {}).items() if m in cells and "larva" in cells}
+        if plots:
+            report("stage_plots")
+            tables["larvae"] = larva_table(cells, plots).round(4)
+            for metric, label in plots.items():
+                path = superplot(cells, metric, label, self.dir / f"{prefix}_superplot_{metric}.png")
+                self.gallery.append((path, self.t("cap_superplot", what=self.t(f"col_{metric}"))))
         csvs = []
         for name, df in tables.items():
             if not df.empty:
@@ -152,8 +268,10 @@ class Batch:
         files = [p for p, _ in self.gallery + self.crops] + csvs
         zip_path = None
         if files:
+            report("stage_zip", n=len(files), slow_ok=120)
             settings_path = self.dir / f"{prefix}_settings.json"
-            settings_path.write_text(json.dumps({"profile": self.profile, "settings": self.settings},
+            settings_path.write_text(json.dumps({"profile": self.profile, "device": device_name() or "CPU",
+                                                 "settings": self.settings},
                                                 indent=2, ensure_ascii=False), encoding="utf-8")
             zip_path = str(self.dir / f"{prefix}_results.zip")
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -172,6 +290,8 @@ class Batch:
 
 # "uploads": (label i18n key, cell type) per upload box. A box with a cell type takes single-stain images
 # whose cells are all of that type (passed to "count" as cell_types); None = any image, every analysis.
+# "samples": the tab takes z-stacks (.lif, zipped LAS X exports) too, with a sample table (see SAMPLE_COLUMNS).
+# "plots": per-cell metrics drawn as SuperPlots by group and larva, with their axis labels (English, for papers).
 UPLOAD_ANY = (("upload", None),)
 TABS = [
     {"label": "tab_count", "button": "btn_count", "analyses": ["count"], "prefix": "counting", "columns": 2,
@@ -180,6 +300,8 @@ TABS = [
     {"label": "tab_boundary", "button": "btn_boundary", "analyses": ["boundary"], "prefix": "boundary", "columns": 2,
      "outputs": ["warnings", "gallery", "zip"]},
     {"label": "tab_cell", "button": "btn_cell", "analyses": ["cell"], "prefix": "cell_ratio", "columns": 2,
+     "uploads": (("upload_stacks", None),), "samples": True,
+     "plots": {"nc_ratio": "N/C ratio", "nuclear_area_um2": "Nuclear area (µm²)"},
      "outputs": ["warnings", "gallery", "crops", "summary", "details", "csv", "zip"]},
     {"label": "tab_combined", "button": "btn_combined", "analyses": ["boundary", "count"], "prefix": "combined",
      "columns": 3, "outputs": ["warnings", "gallery", "summary", "details", "csv", "zip"]},
@@ -190,39 +312,79 @@ def make_handler(tab, names):
     uploads = tab.get("uploads", UPLOAD_ANY)
 
     def run(lang, profile, *inputs, progress=gr.Progress()):
-        # Inputs: one file list per upload box, then settings for every offered profile (see build_tab);
-        # keep only the selected profile's settings
+        # Inputs: one file list per upload box, the sample table on tabs with samples, then settings for every
+        # offered profile (see build_tab); keep only the selected profile's settings
         jobs = [(f, cell_type) for (_, cell_type), files in zip(uploads, inputs) for f in files or []]
         values = iter(inputs[len(uploads):])
+        table = next(values) if tab.get("samples") else None
+        samples = {} if table is None else \
+            {row[0]: dict(zip(SAMPLE_COLUMNS, row)) for row in table.itertuples(index=False)}
         cfgs = {name: {a: parse_settings(PROFILES[name].ANALYSES[a].settings, profile_config(name, a), values)
                        for a in tab["analyses"]}
                 for name in names}[profile]
         batch = Batch(lang, profile, cfgs)
         analyses = PROFILES[profile].ANALYSES
-        for f, cell_type in progress.tqdm(jobs, desc=batch.t("progress")):
-            batch.begin(f)
-            img = read_uploaded_image(f)
-            if img is None:
-                batch.warn("warn_read_failed")
-                continue
-            kwargs = {}
-            if cell_type:
-                detected = stained_cell_type(img)
-                if detected and detected != cell_type:  # put in the other box: count what it shows
-                    batch.warn(f"warn_upload_is_{detected}")
-                    cell_type = detected
-                kwargs = {"cell_types": (cell_type,)}
-            try:
-                for a in tab["analyses"]:
-                    batch.add(analyses[a].run(img, cfgs[a], **kwargs))
-            except ModelUnavailable as e:
-                log.exception("Model unavailable")
-                batch.warn(e.args[0])
-            except Exception:
-                log.exception("Analysis failed for %s", f)
-                batch.warn("warn_unexpected_error")
-            batch.end()
-        out = batch.outputs(tab["prefix"])
+        default_px = next((c["um_conversion"] for c in cfgs.values() if "um_conversion" in c), None)
+        taken = set()
+        # Work units: one per layer to analyze (from the sample table), else one per file
+        units = sum(int(row["layers"]) for row in samples.values() if row["analyse"]) or len(jobs)
+        with make_tracker(progress, lang, units, uses_model="cell" in tab["analyses"]) as tracker:
+            for file_number, (f, cell_type) in enumerate(jobs, 1):
+                file_label = batch.t("progress_file", i=file_number, n=len(jobs), name=Path(f).name)
+                tracker.image([file_label], 0)
+                report("stage_read")
+                stacks = load_unique(f, taken)
+                if not stacks:
+                    batch.begin(f, Path(f).stem)
+                    batch.warn("warn_read_failed")
+                for s in stacks:
+                    sample = (samples.get(s.name) or dict(zip(SAMPLE_COLUMNS, sample_row(s)))) \
+                        if tab.get("samples") else None
+                    if sample is None:
+                        batch.begin(f, s.name)
+                    elif not sample["analyse"]:
+                        continue
+                    else:  # table values replace the file's; empty pixel size = Advanced Settings value
+                        s = dataclasses.replace(s, px_um=number(sample["px_um"]) or default_px,
+                                                z_um=number(sample["z_um"]))
+                        batch.begin(f, s.name, {k: text(sample[k]) for k in ("group", "larva")},
+                                    {"layers": len(s.planes), "px_um": s.px_um, "z_um": s.z_um})
+                    series = [s.name] if s.name != Path(f).stem else []
+                    tracker.image([file_label] + series, len(s.planes) if tab.get("samples") else 1 / len(stacks))
+                    if len(s.planes) > 1 and not all(analyses[a].stacks for a in tab["analyses"]):
+                        batch.warn("warn_stack_needs_profile",
+                                   profile=t(f"profile_{stack_profile(names, tab['analyses'])}", lang))
+                        tracker.finish_image()
+                        continue
+                    kwargs = {}
+                    if cell_type:
+                        detected = stained_cell_type(s.planes[0])
+                        if detected and detected != cell_type:  # put in the other box: count what it shows
+                            batch.warn(f"warn_upload_is_{detected}")
+                            cell_type = detected
+                        kwargs = {"cell_types": (cell_type,)}
+                    try:
+                        for position, a in enumerate(tab["analyses"]):
+                            cfg = cfgs[a] if not s.px_um or "um_conversion" not in cfgs[a] else \
+                                {**cfgs[a], "um_conversion": s.px_um}
+                            report(f"stage_run_{a}", position / len(tab["analyses"]))
+                            r = analyses[a].run(s if analyses[a].stacks else s.planes[0], cfg, **kwargs)
+                            report("stage_save_results")
+                            batch.add(r)
+                    except ModelUnavailable as e:
+                        log.exception("Model unavailable")
+                        batch.warn(e.args[0])
+                    except torch.cuda.OutOfMemoryError:
+                        log.exception("GPU out of memory at: %s", tracker.location("en"))
+                        batch.warn("warn_gpu_memory", where=tracker.location())
+                        torch.cuda.empty_cache()
+                    except Exception:
+                        log.exception("Analysis failed at: %s", tracker.location("en"))
+                        batch.warn("warn_unexpected_error_at", where=tracker.location())
+                    batch.end()
+                    tracker.finish_image()
+            tracker.image([], 0)
+            out = batch.outputs(tab["prefix"], tab.get("plots"))
         return [out[k] for k in tab["outputs"]]
     return run
 
@@ -242,6 +404,45 @@ CSS = """
   .stack-on-phone .thumbnail-item { aspect-ratio: 1 !important; }
 }
 """
+
+
+def stale_page_head():
+    """Script that shows a "please refresh" notice on a page left open from an earlier server run, whose event
+    numbers may no longer match this server's. It never reloads by itself, so nothing is cleared unasked."""
+    message = "\n".join(t("stale_page", lang) for _, lang in LANGUAGES)
+    button = " / ".join(t("stale_page_button", lang) for _, lang in LANGUAGES)
+    return """<script>
+(() => {
+  let first;
+  const notify = () => {
+    if (document.getElementById('stale-page')) return;
+    const bar = document.createElement('div');
+    bar.id = 'stale-page';
+    bar.setAttribute('role', 'alert');
+    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:100000;padding:12px 16px;background:#fff3cd;' +
+      'color:#4d3800;border-bottom:2px solid #e0a800;text-align:center;font:15px/1.5 sans-serif';
+    const text = document.createElement('div');
+    text.style.whiteSpace = 'pre-line';
+    text.textContent = %s;
+    const reload = document.createElement('button');
+    reload.textContent = %s;
+    reload.style.cssText = 'margin-top:6px;padding:4px 14px;border:1px solid #8a6d00;border-radius:6px;' +
+      'background:#fff;color:#4d3800;cursor:pointer';
+    reload.onclick = () => location.reload();
+    bar.append(text, reload);
+    document.body.appendChild(bar);
+  };
+  const check = async () => {
+    try {
+      const id = (await (await fetch('config', {cache: 'no-store'})).json()).app_id;
+      if (first === undefined) first = id;
+      else if (id !== first) notify();
+    } catch (e) {}  // server not reachable: try again later
+  };
+  check();
+  setInterval(check, 5000);
+})();
+</script>""" % (json.dumps(message), json.dumps(button))
 
 
 class Translatable:
@@ -310,13 +511,23 @@ def build_tab(tr, lang, tab):
         with gr.Row():
             with gr.Column(scale=4):
                 with gr.Row():
-                    files = [tr(gr.File, label, file_count="multiple", file_types=IMAGE_TYPES, min_width=240)
+                    file_types = PLAIN_TYPES + (STACK_TYPES if tab.get("samples") else [])
+                    files = [tr(gr.File, label, file_count="multiple", file_types=file_types, min_width=240)
                              for label, _ in tab.get("uploads", UPLOAD_ANY)]
                 preview = tr(gr.Gallery, "preview", columns=4, height=150, object_fit="contain",
                              elem_classes="fit-gallery", interactive=False)
             button = tr(gr.Button, tab["button"], prop="value", variant="primary", scale=0)
+        status = [gr.Markdown(""), gr.State([])]  # upload / run status line and its notes, kept for re-rendering
+        samples = []
+        if tab.get("samples"):
+            samples = [tr(gr.Dataframe, "samples", headers=sample_headers(tr.lang), datatype=SAMPLE_TYPES,
+                          static_columns=SAMPLE_STATIC, interactive=True, visible=False, column_count=len(SAMPLE_COLUMNS)),
+                       gr.Markdown(""), gr.State([])]  # table, notes, notes kept for re-rendering
         for box in files:
-            box.change(preview_uploads, inputs=files, outputs=[preview])
+            # Progress covers the preview only: on the sample table, hidden until now, it could stay on screen
+            box.change(inspect_uploads(tab, names), inputs=[lang, profile, *files],
+                       outputs=[preview, *(samples + [profile] if samples else []), *status],
+                       show_progress_on=[preview])
 
         panels, settings = {}, []
         with tr(gr.Accordion, "advanced", open=False):
@@ -342,9 +553,17 @@ def build_tab(tr, lang, tab):
                 outputs["csv"] = tr(gr.File, "csv", file_count="multiple")
             outputs["zip"] = tr(gr.File, "zip")
 
-        button.click(make_handler(tab, names), inputs=[lang, profile, *files] + settings,
-                     outputs=[outputs[k] for k in tab["outputs"]])
+        quiet = {"queue": False, "show_progress": "hidden"}
+        running = [(None, "run_hint", {})]
+        button.click(lambda lang: (render_notes(lang, running), running), inputs=[lang], outputs=status, **quiet
+                     ).then(make_handler(tab, names), inputs=[lang, profile, *files, *samples[:1]] + settings,
+                            outputs=[outputs[k] for k in tab["outputs"]]
+                            ).then(lambda: ("", []), outputs=status, **quiet)
+        lang.change(render_notes, inputs=[lang, status[1]], outputs=[status[0]])
         lang.change(describe, inputs=[lang, profile], outputs=[description])
+        if samples:  # headers follow the language; the run reads the columns by position (SAMPLE_COLUMNS)
+            lang.change(lambda lang, df, notes: (df.set_axis(sample_headers(lang), axis=1), render_notes(lang, notes)),
+                        inputs=[lang, samples[0], samples[2]], outputs=samples[:2])
         profile.change(describe, inputs=[lang, profile], outputs=[description])
         profile.change(lambda selected: [gr.update(visible=name == selected) for name in panels],
                        inputs=[profile], outputs=list(panels.values()))
@@ -393,4 +612,7 @@ if __name__ == "__main__":
     lan_ip = get_lan_ip() if HOST == "0.0.0.0" else None if HOST in ("127.0.0.1", "localhost") else HOST
     if lan_ip:
         print(f"Network access: http://{lan_ip}:{PORT}\n")
-    app.launch(server_name=HOST, server_port=PORT, quiet=True, css=CSS)
+    gpu = device_name()
+    print(f"Models run on: GPU ({gpu})\n" if gpu else
+          "Models run on: CPU (no usable GPU found; cell analysis will be much slower)\n")
+    app.launch(server_name=HOST, server_port=PORT, quiet=True, css=CSS, head=stale_page_head())

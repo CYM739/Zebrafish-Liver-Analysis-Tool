@@ -2,6 +2,34 @@
 
 All changes relative to the [original repository](https://github.com/dhcl8881/nhri) by dhcl8881.
 
+## [Unreleased] - 2026-12-01 (progress detail, device, refresh notice)
+
+### Added
+
+- The progress bar names the file, series, layer and stage (reading, model loading, segmenting cells / nuclei, linking, measuring, saving), with time in the step, total time, an estimate of the analysis time left and, for cell analysis, the GPU or CPU in use. Uploading shows reading progress too (`tracker.py`).
+- A step with no progress for `app.stall_warning_s` (CPU cell analysis: `app.stall_warning_cpu_s`), and for 3x the longest earlier step of its kind, is flagged as very slow or stuck, on the page and in the log. Errors name the file and stage where they happened; running out of GPU memory has its own message.
+- The startup window says whether the models run on the GPU or the CPU; the settings JSON records the device.
+- A page left open across a server restart shows a "please refresh" notice (it does not reload by itself).
+- After uploading, a status line says that the files have been read and the analysis has not started, and how many could not be read. During an analysis it explains how to tell that the page has stopped receiving progress. Upload progress covers only the preview, not the sample table, where a finished progress box was seen to stay on screen (the cause could not be reproduced).
+
+### Unchanged
+
+- Analysis calculations.
+
+## [Unreleased] - 2026-11-30 (z-stacks and sample table)
+
+### Added
+
+- **N/C tab takes Leica z-stacks**: `.lif` files (read with `liffile`) and LAS X export folders zipped into one `.zip`. Pixel size, z step, channel colours and objective come from the Leica metadata (the same XML in both). Plain images still work as before: every upload is read into a stack (`stack.py`), a plain image being a stack of one layer.
+- `cpsam-v1` measures z-stacks in 3D: nuclei are linked across layers (`cell.stitch_threshold: 0.25`) and each cell is measured once, in the layer where its nucleus is largest; nuclei largest in the first or last layer are skipped (`n_excluded_stack_end`). Measuring a single layer instead misses most equators: on WT-1 (35 layers, 3 µm apart) layer z20 was the largest section for only 11 of the 86 nuclei it showed, with a median 0.81 of their largest-section area. New per-cell columns `z_layer`, `depth_um`, `n_layers`; new result images: nuclei colour-coded by depth and orthogonal views, for viewing only. Uploading a z-stack switches the method to `cpsam-v1`.
+- Sample table after uploading: layers, pixel size, z step, objective, a checkbox to skip an image, and group and larva pre-filled from the name (`app.sample_pattern`), all written to the CSVs (`series`, `group`, `larva`, `layers`, `px_um`, `z_um`). The pixel size from the table (or the Leica file) replaces Advanced Settings' value for that image.
+- SuperPlots of the N/C ratio and nuclear area by group and larva (larva medians, group mean of larva medians ± SEM), and `cell_ratio_larvae.csv` with the per-larva medians for statistics elsewhere. Needs `matplotlib`.
+- Notes on the acquisition below the table: z step above `app.z_step_max_um` (1 µm), objective NA below `app.objective_na_min` (1.0), unreadable layers, channels whose colour is not blue, green or red.
+
+### Unchanged
+
+- Plain-image N/C results are identical to before (`cpsam-v1` on sample images 4 and 5: same cells, values, crops and result image).
+
 ## [Unreleased] - 2026-11-26 (membrane-only cell outline)
 
 ### Added

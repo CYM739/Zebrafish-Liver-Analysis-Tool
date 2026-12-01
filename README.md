@@ -59,18 +59,30 @@ To add a profile, add a module under `profiles/` that defines `NAME` and `ANALYS
 
 1. **Neutrophil / Macrophage Count** — counts neutrophils in green images and macrophages in red images (the single-stain channels exported from ImageJ), inside the white dashed liver outline drawn on each image. An image put in the other color's box is counted as the color it shows, with a note.
 2. **Liver Boundary Detection** — detects liver outline from green fluorescence
-3. **Cell N/C Ratio** — nuclear-to-cytoplasmic area ratio (`dhcl8881`: ResNet18 + U-Net; `cpsam-v1`: Cellpose-SAM)
+3. **Cell N/C Ratio** — nuclear-to-cytoplasmic area ratio (`dhcl8881`: ResNet18 + U-Net; `cpsam-v1`: Cellpose-SAM). Also takes z-stacks (see below).
 4. **Combined** — boundary detection + counting of both cell types in one pass, on merged images
+
+### Z-stacks and the sample table (Cell N/C Ratio)
+
+Besides plain images, the N/C tab takes Leica LAS X files: `.lif`, and LAS X export folders zipped into one `.zip` (per-channel `*_z00_ch00.tif` files, or `*_z00_overlay.tif` RGB files, plus `MetaData/<series>.xml`). `stack.py` reads every upload into a stack, one per image series (named after the file when it holds one series, else after the file and series, or the export folder); a plain image is a stack of one layer, so it is analyzed exactly as before. Leica channels are placed by their display colour (LUT): blue, green or red; other colours are not used. 16-bit data is scaled to 8 bits by its full range, as LAS X exports it.
+
+After uploading, a table lists every image: layers, pixel size, z step and objective (read from the Leica metadata), a checkbox to skip an image, and group and larva, pre-filled from the name (`app.sample_pattern`, e.g. `WT-1` → `WT`, `1`) and editable. An empty pixel size uses Advanced Settings' value. Below the table, plain-language notes flag a z step coarser than `app.z_step_max_um` (1 µm) or an objective NA below `app.objective_na_min` (1.0), unreadable layers and unused channels.
+
+Z-stacks need `cpsam-v1` (an `Analysis` with `stacks=True`); uploading one selects it. Each layer is segmented as a plain image, the nuclei are linked across layers (Cellpose `stitch3D`, `cell.stitch_threshold`), and each cell is measured once, in the layer where its nucleus is largest (its equator). A nucleus largest in the first or last layer may extend beyond the stack and is skipped. Results add a depth-coded max projection of the nuclei and orthogonal views (XY / XZ / YZ, depth true to scale), both for viewing only; the main result image is the max projection with each measured cell outlined from its own layer, and each cell crop shows its layer.
+
+### SuperPlots (Cell N/C Ratio)
+
+Each run draws two SuperPlots ([Lord et al. 2020](https://doi.org/10.1083/jcb.202001064)), of the N/C ratio and of the nuclear area: every cell as a dot, each larva's median as a circle (larva name above its column), and per group the mean of the larva medians ± SEM, so the larva is the unit of replication. A blank larva counts each image as its own larva; a blank group is shown as `Ungrouped`. Images sharing a group and larva are pooled. Figure text is English, for papers. `cell_ratio_larvae.csv` holds the per-larva values (`group`, `larva`, `n_cells`, `median_nc_ratio`, `median_nuclear_area_um2`) for statistics elsewhere; the tool runs no tests.
 
 ## Output files
 
-Every detected cell is numbered on the result image, and the same number appears in the CSV. All rows start with `profile`, `filename`.
+Every detected cell is numbered on the result image, and the same number appears in the CSV. All rows start with `profile`, `filename`; in the N/C tab followed by `series` (image name, when one file holds several), `group`, `larva`, and in the summary `layers`, `px_um`, `z_um`.
 
 | Tab | Profile | `*_summary.csv` (one row per image) | `*_cells.csv` (one row per cell) |
 |---|---|---|---|
 | Count / Combined | `dhcl8881` | `neutrophil_count` (green images), `macrophage_count` (red images); Combined: both | `result_image`, `cell_type`, `cell_id` (`M1`… / `N1`…), `x`, `y`, `area_px` |
 | Cell N/C Ratio | `dhcl8881` | `n_candidates`, `n_cells`, mean of each measurement | `result_image`, `cell_id`, `x`, `y`, `radius_px`, `nuclear_area_um2` (Hough circle πr²), `cell_area_um2`*, `nc_ratio` (nucleus ÷ whole cell), `classifier_score`, `crop_image` |
-| Cell N/C Ratio | `cpsam-v1` | `n_segmented`, `n_cells`, `n_excluded_*` per quality filter, means, `median_nc_ratio` | `result_image`, `cell_id`, `x`, `y`, `cell_area_um2`, `nuclear_area_um2`, `cytoplasmic_area_um2` (cell − nucleus), `nc_ratio` (per `nc_denominator`), `crop_image` |
+| Cell N/C Ratio | `cpsam-v1` | `n_segmented`, `n_cells`, `n_excluded_*` per quality filter (z-stacks add `n_excluded_stack_end`), means, `median_nc_ratio` | `result_image`, `cell_id`, `x`, `y`, z-stacks: `z_layer`, `depth_um`, `n_layers` (layers holding the nucleus); `cell_area_um2`, `nuclear_area_um2`, `cytoplasmic_area_um2` (cell − nucleus), `nc_ratio` (per `nc_denominator`), `crop_image` |
 
 \* The whole U-Net mask, nucleus included. Earlier versions named this column `cytoplasmic_area_um2`; the values are unchanged.
 
