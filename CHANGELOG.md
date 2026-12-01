@@ -2,6 +2,20 @@
 
 All changes relative to the [original repository](https://github.com/dhcl8881/nhri) by dhcl8881.
 
+## [Unreleased] - 2026-12-01 (progress detail, device, refresh notice)
+
+### Added
+
+- The progress bar names the file, series, layer and stage (reading, model loading, segmenting cells / nuclei, linking, measuring, saving), with time in the step, total time, an estimate of the analysis time left and, for cell analysis, the GPU or CPU in use. Uploading shows reading progress too (`tracker.py`).
+- A step with no progress for `app.stall_warning_s` (CPU cell analysis: `app.stall_warning_cpu_s`), and for 3x the longest earlier step of its kind, is flagged as very slow or stuck, on the page and in the log. Errors name the file and stage where they happened; running out of GPU memory has its own message.
+- The startup window says whether the models run on the GPU or the CPU; the settings JSON records the device.
+- A page left open across a server restart shows a "please refresh" notice (it does not reload by itself).
+- After uploading, a status line says that the files have been read and the analysis has not started, and how many could not be read. During an analysis it explains how to tell that the page has stopped receiving progress. Upload progress covers only the preview, not the sample table, where a finished progress box was seen to stay on screen (the cause could not be reproduced).
+
+### Unchanged
+
+- Analysis calculations.
+
 ## [Unreleased] - 2026-11-30 (z-stacks and sample table)
 
 ### Added

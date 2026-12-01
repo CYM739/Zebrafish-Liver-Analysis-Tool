@@ -16,6 +16,8 @@ from pathlib import Path, PurePosixPath
 import cv2
 import numpy as np
 
+from tracker import report
+
 CHANNELS = {"blue": 0, "green": 1, "red": 2}  # BGR index of each stain colour
 PLAIN_TYPES = [".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp"]
 STACK_TYPES = [".lif", ".zip"]
@@ -96,7 +98,8 @@ def _lif(path):
     stem, out = Path(path).stem, []
     with liffile.LifFile(path) as lif:
         images = [im for im in lif.images if {"Y", "X"} <= set(im.dims) <= {"Z", "C", "Y", "X"}]
-        for im in images:
+        for i, im in enumerate(images, 1):
+            report("stage_read_series", i=i, n=len(images), name=im.name)
             data, dims = im.asarray(), im.dims
             for d in "CZ":
                 if d not in dims:
@@ -132,6 +135,7 @@ def _export(path):
             found = {(z, c): m for z, c, m in files}
 
             def read(key, flag):
+                report("stage_read_layer", i=layers.index(key[0]) + 1, n=len(layers), name=label)
                 try:  # a damaged or missing layer stays black instead of losing the series
                     return cv2.imdecode(np.frombuffer(zf.read(found[key]), np.uint8), flag)
                 except (KeyError, zipfile.BadZipFile, zlib.error, EOFError):

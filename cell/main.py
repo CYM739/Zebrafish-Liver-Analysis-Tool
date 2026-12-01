@@ -13,6 +13,7 @@ import numpy as np
 from annotate import draw_labels
 from cell.utils import cut, mix_circle
 from cell.model import Net, Unet
+from tracker import report
 
 _MODULE_DIR = Path(__file__).parent
 _CROP_HALF = 112  # half of the 224 px model input (200 px crop + 12 px padding per side)
@@ -73,6 +74,7 @@ def analyze_cells(img, models, config=None):
         T.ToTensor()
     ])
 
+    report("stage_find_nuclei", 0.0)
     circles = mix_circle(img, config)
     if circles is None:
         return {"annotated_img": img.copy(), "all_circles_img": img.copy(), "cells": [],
@@ -87,7 +89,8 @@ def analyze_cells(img, models, config=None):
     cells = []
     cell_gallery = []
     with torch.no_grad():
-        for cx, cy, r in circles:
+        for i, (cx, cy, r) in enumerate(circles):
+            report("stage_candidates", 0.05 + 0.9 * i / len(circles), i=i + 1, n=len(circles))
             cv2.circle(all_circles, center=(cx, cy), radius=r, color=(0, 255, 0), thickness=2)
             crop = cut(img_padded.copy(), (cx, cy, r), config)
             image_t = transform(Image.fromarray(cv2.cvtColor(crop, cv2.COLOR_BGR2RGB))).to(device).unsqueeze(0)

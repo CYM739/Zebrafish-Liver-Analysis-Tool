@@ -6,6 +6,7 @@ The N/C denominator follows config `nc_denominator` (see profiles.base.nc_ratio)
 import functools
 import statistics
 from collections import defaultdict
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -15,18 +16,24 @@ from scipy import ndimage
 from annotate import depth_coded, draw_labels, orthogonal
 from profiles.base import ModelUnavailable, means, nc_ratio, result
 from stack import CHANNELS
+from tracker import report
 
 _EXCLUDED_COLOR = (128, 128, 128)
 _CELL_COLOR = (0, 255, 0)
 _NUCLEUS_COLOR = (0, 255, 255)
 _CROP_MARGIN = 15
 _BG_GAP = 8  # px between a nucleus and the background sampled around it
+_SEGMENT_SHARE = 0.9
 _MEASUREMENTS = ("cell_area_um2", "nuclear_area_um2", "cytoplasmic_area_um2", "nc_ratio")
 
 
 @functools.cache
 def _model(name):
     from cellpose import models  # heavy import, only when this profile is used
+    if (models.MODEL_DIR / name).exists() or Path(name).exists():
+        report("stage_model_load", slow_ok=120)
+    else:
+        report("stage_model_download", slow_ok=900)
     try:
         return models.CellposeModel(gpu=torch.cuda.is_available(), pretrained_model=name)
     except Exception as e:  # weights are downloaded on first use
@@ -93,10 +100,13 @@ def _outline(img, labels, keep, color):
     img[edge] = color
 
 
-def _layer(model, img, cfg):
-    """Cells and refined nuclei of one plane."""
+def _layer(model, img, cfg, z, n):
+    """Cells and refined nuclei of layer z of n."""
+    # Segmentation is almost all of the run time: it fills the first _SEGMENT_SHARE of the image's progress
+    report("stage_segment_cells", _SEGMENT_SHARE * z / n, z=z + 1, n=n)
     # cell_membrane_only: where bright nuclei outshine faint membranes, Cellpose outlines nucleus + glow as the cell
     cells = _segment(model, _channels_only(img, cfg["cell_channel"]) if cfg["cell_membrane_only"] else img, cfg)
+    report("stage_segment_nuclei", _SEGMENT_SHARE * (z + 0.5) / n, z=z + 1, n=n)
     nuclei = _refine_nuclei(_segment(model, _channels_only(img, cfg["nucleus_channel"]), cfg),
                             img[..., CHANNELS[cfg["nucleus_channel"]]], cfg["nucleus_edge"])
     return cells, nuclei
@@ -109,8 +119,9 @@ def cell(stack, cfg):
     model = _model(cfg["model"])
     planes = stack.planes
     single, last = len(planes) == 1, len(planes) - 1
-    cells, nuclei = map(np.stack, zip(*(_layer(model, img, cfg) for img in planes)))
+    cells, nuclei = map(np.stack, zip(*(_layer(model, img, cfg, z, len(planes)) for z, img in enumerate(planes))))
     if not single:
+        report("stage_stitch", _SEGMENT_SHARE, n=len(planes))
         from cellpose.utils import stitch3D
         nuclei = stitch3D(nuclei, stitch_threshold=cfg["stitch_threshold"])
     area = np.stack([np.bincount(n.ravel(), minlength=int(nuclei.max()) + 1) for n in nuclei])  # [layer, nucleus]
@@ -132,6 +143,7 @@ def cell(stack, cfg):
                   if single or any(largest[n] == z for n, _ in owned[l])]
         if not labels:
             continue
+        report("stage_measure", _SEGMENT_SHARE + 0.06 * z / len(planes), z=z + 1, n=len(planes))
         n_seen += len(labels)
         border = set(np.unique(np.concatenate([layer_cells[0], layer_cells[-1], layer_cells[:, 0], layer_cells[:, -1]]))) \
             if cfg["exclude_border"] else set()
@@ -183,6 +195,7 @@ def cell(stack, cfg):
 
     images = [("segmentation", "cap_cells_nuclei", vis, {"n": len(records)})]
     if not single:
+        report("stage_3d_views", 0.96)
         nucleus_ch = CHANNELS[cfg["nucleus_channel"]]
         busiest = statistics.mode(r["z_layer"] for r in records) if records else len(planes) // 2
         images += [("depth", "cap_depth", depth_coded(planes, nucleus_ch, stack.z_um), {}),

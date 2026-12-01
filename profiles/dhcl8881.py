@@ -5,6 +5,7 @@ from cell.main import analyze_cells, load_models, summarize_cells
 from liver.main import count_cells
 from liver1.main import detect_boundary
 from profiles.base import COUNT_STAINS, HSV, Analysis, ModelUnavailable, result
+from tracker import report
 
 NAME = "dhcl8881"
 _CELL_TYPES = (  # (cell type, count_cells key, its result image, caption)
@@ -30,6 +31,7 @@ def boundary(img, cfg):
 
 @functools.cache
 def _models():
+    report("stage_model_load", slow_ok=120)
     try:
         return load_models()
     except FileNotFoundError as e:

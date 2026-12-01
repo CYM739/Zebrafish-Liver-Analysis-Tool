@@ -92,6 +92,10 @@ app:
   sample_pattern: '(?P<group>.*?)[-_ ]*(?P<larva>\d+)'
   # z-stacks: the sample table notes an acquisition coarser in z than z_step_max_um, or with a lower objective NA
   z_step_max_um: 1.0
+  # progress bar: a step with no progress for this long is flagged as possibly stuck (a step may also take 3x the
+  # longest earlier step of the same kind). The CPU value applies to cell analysis without a GPU.
+  stall_warning_s: 60
+  stall_warning_cpu_s: 600
   objective_na_min: 1.0
 
 annotation:
