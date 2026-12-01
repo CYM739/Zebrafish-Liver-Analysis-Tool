@@ -16,17 +16,14 @@ STRINGS = {
 
     # Analysis profiles
     "profile": {"en": "Analysis method", "zh": "分析方法"},
-    "profile_dhcl8881": {"en": "Original (dhcl8881)", "zh": "原作者版本（dhcl8881）"},
-    "profile_cpsam-v1": {"en": "Improved v1 (Cellpose-SAM)", "zh": "改良版 v1（Cellpose-SAM）"},
+    "profile_dhcl8881": {"en": "dhcl8881", "zh": "dhcl8881"},
+    "profile_cpsam-v1": {"en": "Cellpose-SAM", "zh": "Cellpose-SAM"},
     "profile_desc_dhcl8881": {
-        "en": "The original author's methods and models, unchanged. Results match earlier versions of this tool.",
-        "zh": "原作者的分析方法與模型，未做任何修改，結果與本工具先前版本相同。"},
+        "en": "Source: [dhcl8881/nhri](https://github.com/dhcl8881/nhri)",
+        "zh": "來源：[dhcl8881/nhri](https://github.com/dhcl8881/nhri)"},
     "profile_desc_cpsam-v1": {
-        "en": "Outlines each cell and its nucleus with Cellpose-SAM and skips cells that cannot be measured reliably "
-              "(cut off by the image edge, out of focus, or without exactly one nucleus). "
-              "The first analysis downloads a 1.2 GB model; without a GPU each image takes 1–2 minutes.",
-        "zh": "以 Cellpose-SAM 描出每個細胞與細胞核的輪廓，並略過無法可靠測量的細胞（被影像邊緣切到、失焦、或不是剛好一個細胞核）。"
-              "第一次分析需下載約 1.2 GB 模型；沒有 GPU 時每張影像約需 1–2 分鐘。"},
+        "en": "Source: [Cellpose-SAM](https://github.com/MouseLand/cellpose)",
+        "zh": "來源：[Cellpose-SAM](https://github.com/MouseLand/cellpose)"},
 
     # Shared components
     "upload": {"en": "Upload Images", "zh": "上傳影像"},
@@ -35,26 +32,15 @@ STRINGS = {
     "upload_stacks": {"en": "Upload Images (.lif or zipped LAS X export also accepted)",
                       "zh": "上傳影像（也接受 .lif 或壓縮的 LAS X 匯出資料夾）"},
     "samples": {"en": "Images to analyze", "zh": "要分析的影像"},
-    "upload_ready": {"en": "✅ **Files read: {n} image(s).** Analysis has not started; press \"{button}\" to start it.",
-                     "zh": "✅ **檔案已讀取完成，共 {n} 個影像。** 分析尚未開始，請按「{button}」。"},
+    "upload_ready": {"en": "Loaded {n} image(s).", "zh": "已載入 {n} 個影像。"},
     "upload_unreadable": {"en": "⚠️ {n} file(s) could not be read.", "zh": "⚠️ 有 {n} 個檔案無法讀取。"},
-    "run_hint": {
-        "en": "**Analysis requested.** \"This step\" in the progress text updates about every second. If it stays still "
-              "while only the timer at the lower right keeps counting, this page is not receiving new progress; the "
-              "analysis has not necessarily stopped, so check the startup window. Refreshing clears this page.",
-        "zh": "**已送出分析。** 進度文字中的「本步驟」秒數約每秒更新一次。如果它停住不動、只有右下角的秒數繼續增加，"
-              "代表此網頁沒有收到新進度，分析不一定停了，請查看啟動視窗。重新整理會清除本頁內容。"},
-    "samples_hint": {
-        "en": "Pixel size and z step are read from Leica files; an empty pixel size uses the value in Advanced Settings. "
-              "Group and larva are filled in from the file name and can be edited.",
-        "zh": "像素大小與層距會從 Leica 檔案讀出；像素大小留空時使用進階設定中的數值。組別與幼魚編號依檔名自動填入，可直接修改。"},
+    "run_hint": {"en": "Analyzing...", "zh": "分析進行中..."},
     "preview": {"en": "Image Preview", "zh": "影像預覽"},
     "advanced": {"en": "Advanced Settings", "zh": "進階設定"},
     "results": {"en": "Results", "zh": "分析結果"},
     "crops": {"en": "Individual Cells", "zh": "單一細胞"},
     "summary_table": {"en": "Summary per Image", "zh": "每張影像摘要"},
-    "details_table": {"en": "Per-Cell Details (IDs match the numbers on the result images)",
-                      "zh": "每個細胞明細（編號對應結果圖上標示的數字）"},
+    "details_table": {"en": "Per-Cell Details", "zh": "細胞明細"},
     "csv": {"en": "Download CSV", "zh": "下載 CSV"},
     "zip": {"en": "Download All Results (.zip)", "zh": "下載全部結果 (.zip)"},
 
@@ -100,7 +86,7 @@ STRINGS = {
     "cap_all_nuclei": {"en": "All detected nuclei ({n}) · {name}", "zh": "所有偵測到的細胞核（{n}）· {name}"},
     "cap_cell": {"en": "#{id} · {name}", "zh": "#{id} · {name}"},
     "cap_superplot": {"en": "SuperPlot: {what} by group and larva", "zh": "SuperPlot：各組各幼魚的{what}"},
-    "cap_depth": {"en": "Nuclei coloured by depth (display only) · {name}", "zh": "細胞核依深度上色（僅供檢視）· {name}"},
+    "cap_depth": {"en": "Nuclei depth map · {name}", "zh": "細胞核深度圖 · {name}"},
     "cap_orthogonal": {"en": "Orthogonal views at layer z{z} · {name}", "zh": "正交切面（第 z{z} 層）· {name}"},
 
     # Warnings
@@ -108,23 +94,8 @@ STRINGS = {
     "warn_read_failed": {"en": "This file could not be opened as an image.", "zh": "無法開啟此影像檔。"},
     "warn_stack_needs_profile": {"en": "Images with several layers can only be analyzed with {profile}.",
                                  "zh": "多層影像只能使用「{profile}」分析。"},
-
-    # Notes on uploaded images
-    "hint_switched_profile": {"en": "Images with several layers are analyzed with {profile}, so it has been selected.",
-                              "zh": "多層影像需使用「{profile}」分析，已自動切換。"},
-    "hint_layers_time": {"en": "{n} layers: each layer is analyzed, so this takes about {n} times as long as one image.",
-                         "zh": "共 {n} 層，每層都會分析，所需時間約為單張影像的 {n} 倍。"},
-    "hint_missing_layers": {"en": "{n} layer(s) could not be read and are left blank.",
-                            "zh": "有 {n} 層無法讀取，以空白代替。"},
-    "hint_unused_channels": {"en": "Channels shown as {luts} are not blue, green or red and are not used.",
-                             "zh": "顯示顏色為 {luts} 的通道不是藍、綠、紅，不會用於分析。"},
-    "hint_z_step": {
-        "en": "The layers are {z} µm apart (recommended: {max} µm or less). A nucleus may appear in only a few layers, "
-              "so its largest section may be missed and sizes underestimated.",
-        "zh": "層距 {z} µm（建議 {max} µm 以下）。每顆細胞核可能只被拍到少數幾層，可能錯過最大截面而低估大小。"},
-    "hint_objective_na": {
-        "en": "The objective ({objective}, NA {na}) blurs cells in depth (recommended: NA {min} or higher, e.g. 40x/1.1).",
-        "zh": "此物鏡（{objective}，NA {na}）在深度方向較模糊（建議 NA {min} 以上，例如 40x/1.1）。"},
+    "hint_missing_layers": {"en": "⚠️ {n} layer(s) could not be read and are left blank.",
+                            "zh": "⚠️ 有 {n} 層無法讀取，以空白代替。"},
     "warn_upload_is_neutrophil": {"en": "This is a green image, so neutrophils were counted.",
                                   "zh": "這是綠色影像，已改算嗜中性球。"},
     "warn_upload_is_macrophage": {"en": "This is a red image, so macrophages were counted.",
@@ -160,16 +131,16 @@ STRINGS = {
         "zh": "本步驟 {step}、總計 {total}"},
     "progress_left": {"en": "about {left} of analysis left",
         "zh": "分析預估還需 {left}"},
-    "progress_stalled": {"en": "⚠ No progress for {step}, longer than expected: it may be very slow or stuck (check the startup window; if nothing changes, restart the app)",
-        "zh": "⚠ 已 {step} 沒有進展，比預期久：可能只是很慢，也可能卡住（請查看啟動視窗；若一直沒變化，請重新啟動程式）"},
+    "progress_stalled": {"en": "⚠ Taking longer than expected ({step}), please wait",
+        "zh": "⚠ 處理時間較長（{step}），請稍候"},
     "time_sec": {"en": "{s} s",
         "zh": "{s} 秒"},
     "time_min_sec": {"en": "{m} min {s} s",
         "zh": "{m} 分 {s} 秒"},
     "device_gpu": {"en": "GPU: {name}",
         "zh": "使用 GPU：{name}"},
-    "device_cpu": {"en": "CPU only (no usable GPU, much slower)",
-        "zh": "僅使用 CPU（找不到可用的 GPU，速度慢很多）"},
+    "device_cpu": {"en": "CPU",
+        "zh": "使用 CPU"},
     "stage_read": {"en": "reading file",
         "zh": "讀取檔案中"},
     "stage_read_series": {"en": "reading series {i}/{n} ({name})",
@@ -180,8 +151,8 @@ STRINGS = {
         "zh": "產生預覽圖（{name}）"},
     "stage_model_load": {"en": "loading model",
         "zh": "載入模型中"},
-    "stage_model_download": {"en": "downloading the model (about 1.2 GB, first time only)",
-        "zh": "下載模型中（約 1.2 GB，只需一次）"},
+    "stage_model_download": {"en": "downloading model",
+        "zh": "下載模型中"},
     "stage_run_cell": {"en": "starting cell analysis",
         "zh": "開始細胞分析"},
     "stage_run_count": {"en": "counting cells",

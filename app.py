@@ -94,28 +94,17 @@ def sample_row(s):
             m["group"] if m else "", m["larva"] if m else ""]
 
 
-def acquisition_hints(s):
-    """Notes on one stack's acquisition (config app.z_step_max_um, app.objective_na_min): (image, i18n key, args)."""
-    layered = len(s.planes) > 1
-    hints = [("hint_layers_time", {"n": len(s.planes)}, layered),
-             ("hint_missing_layers", {"n": s.missing}, s.missing),
-             ("hint_unused_channels", {"luts": ", ".join(s.unused)}, s.unused),
-             ("hint_z_step", {"z": f"{s.z_um or 0:.1f}", "max": APP_CFG["z_step_max_um"]},
-              layered and s.z_um and s.z_um > APP_CFG["z_step_max_um"]),
-             ("hint_objective_na", {"na": s.na, "objective": s.objective, "min": APP_CFG["objective_na_min"]},
-              layered and s.na and s.na < APP_CFG["objective_na_min"])]
-    return [(s.name, key, args) for key, args, applies in hints if applies]
+def read_warnings(s):
+    """File-reading warnings for one stack: (image, i18n key, args)."""
+    return [(s.name, "hint_missing_layers", {"n": s.missing})] if s.missing else []
 
 
 def render_notes(lang, notes):
-    """Markdown of the upload notes (first one as the intro) in the current language; an arg named "profile" holds
-    a profile name, one named "button" a button's i18n key."""
+    """Render status lines (name=None) and per-image warnings (name set) as Markdown."""
     def line(name, key, args):
-        args = {k: t(f"profile_{v}", lang) if k == "profile" else t(v, lang) if k == "button" else v
-                for k, v in args.items()}
-        return (f"**{name}**: " if name else "") + t(key, lang, **args)
-    intro, *items = [line(*n) for n in notes] or [""]
-    return "\n".join([intro] + [f"- {i}" for i in items])
+        text = t(key, lang, **args)
+        return f"- **{name}**: {text}" if name else text
+    return "\n\n".join(line(*n) for n in notes)
 
 
 def stack_profile(names, analyses):
@@ -141,15 +130,15 @@ def save_image(img, path):
     return str(path)
 
 
-def upload_status(tab, n_images, n_unreadable):
-    """Notes (see render_notes) saying that the uploads have been read and no analysis has started yet."""
-    return ([(None, "upload_ready", {"n": n_images, "button": tab["button"]})] * bool(n_images)
+def upload_status(n_images, n_unreadable):
+    """Status notes after reading uploads."""
+    return ([(None, "upload_ready", {"n": n_images})] * bool(n_images)
             + [(None, "upload_unreadable", {"n": n_unreadable})] * bool(n_unreadable))
 
 
 def inspect_uploads(tab, names):
     """Upload handler: previews (a stack's max projection), the upload status and, on tabs with samples, the sample
-    table, notes on the acquisition, and a switch to a profile that takes z-stacks when one is uploaded."""
+    table, file-reading warnings, and a switch to a profile that takes z-stacks when one is uploaded."""
     def inspect(lang, profile, *file_lists, progress=gr.Progress()):
         run_dir, taken, previews, rows, notes, unreadable = new_run_dir(), set(), [], [], [], 0
         uploaded = [f for files in file_lists for f in files or []]
@@ -164,16 +153,15 @@ def inspect_uploads(tab, names):
                     previews.append((save_image(s.planes.max(axis=0), run_dir / f"preview_{len(previews)}.png"),
                                      s.name))
                     rows.append(sample_row(s))
-                    notes += acquisition_hints(s)
+                    notes += read_warnings(s)
                 tracker.finish_image()
-        status = upload_status(tab, len(previews), unreadable)
+        status = upload_status(len(previews), unreadable)
         ready = [render_notes(lang, status), status]
         if not tab.get("samples"):
             return [previews, *ready]
         target = stack_profile(names, tab["analyses"])
         switch = target and target != profile and any(layers > 1 for _, layers, *_ in rows)
-        notes = ([(None, "samples_hint", {})] + [(None, "hint_switched_profile", {"profile": target})] * bool(switch)
-                 + notes) if rows else []
+        notes = notes if rows else []
         table = pd.DataFrame(rows, columns=sample_headers(lang)) if rows else None
         return [previews, gr.update(value=table, visible=bool(rows)), render_notes(lang, notes), notes,
                 gr.update(value=target) if switch else gr.update(), *ready]
