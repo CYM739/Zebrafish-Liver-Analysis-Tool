@@ -65,23 +65,52 @@ profiles:
       um_conversion: 0.181
       nc_denominator: cell             # N/C = nucleus ÷ whole cell; "cytoplasm" = nucleus ÷ (cell − nucleus)
       cell_channel: blue               # stain of the cell bodies / membranes
-      cell_membrane_only: false        # outline cells from cell_channel alone (true) instead of all channels
+      cell_membrane_only: true         # outline cells from cell_channel alone (true) instead of all channels
       nucleus_channel: red             # stain of the nuclei in the channel-mix image
       diameter: 0                      # typical cell diameter in px; 0 = automatic
       flow_threshold: 0.4
       cellprob_threshold: 0.0
       nucleus_edge: 0.5                # nucleus edge at this brightness between background (0) and peak (1); 0.5 = half maximum
       nucleus_overlap_min: 0.5         # a nucleus belongs to the cell holding at least this fraction of it
-      max_nucleus_fraction: 0.8        # above this, the cell outline was drawn around the nucleus only
-      min_relative_brightness: 0.5     # skip cells dimmer than this fraction of the image's median cell (out of focus)
-      exclude_border: true             # skip cells cut off by the image edge
-      stitch_threshold: 0.25           # z-stacks: a nucleus continues into the next layer at this overlap (IoU)
+      # --- Toggleable 3D tracking & measurement rules ---
+      bridge_z_gaps: true              # toggle: merge fragmented nucleus tracks across missing Z slices
+      stitch_threshold: 0.25           # z-stacks: a nucleus/cell continues into the next layer at this overlap (IoU)
+      stitch_max_z_gap: 1              # bridge up to this many missing slices when linking nuclei across Z
+      focus_weighted_equator: true     # toggle: weight equator selection by nuclear fluorescence focus
+      focus_weight: 0.5                # equator score = area * (peak_intensity ^ focus_weight); 0 = area only
+      split_z_multinuc: true           # toggle: split vertically stacked cells stitched into one Z column
+      max_multinuc_z_um: 3.0           # max Z span (µm) between nucleus equators in one multinucleated cell
+      use_membrane_ring: true          # toggle: measure stain QC on inward membrane ring instead of whole cytoplasm
+      membrane_ring_px: 5              # inward boundary ring width (px) for blue membrane stain QC (0 = whole cytoplasm)
+      # --- Toggleable QC filter gates ---
+      exclude_border: true             # toggle: skip cells cut off by the image edge
+      qc_brightness: true              # toggle: skip cells dimmer than min_relative_brightness * reference
+      min_relative_brightness: 0.3     # skip cells dimmer than this fraction of the reference cell (out of focus / faint stain)
+      brightness_reference_percentile: 75  # stack-wide percentile of net membrane brightness used as reference
+      qc_coverage: true                # toggle: skip cells with low membrane-ring signal coverage
+      min_cyto_coverage: 0.25          # minimum fraction of membrane-ring pixels clearly above background
+      cyto_bg_sigma: 2.0               # background noise multiplier for membrane signal floor
+      qc_nuclei_count: true            # toggle: keep only cells with min..max nuclei
+      min_nuclei_per_cell: 1           # minimum nuclei per kept cell
+      max_nuclei_per_cell: 4           # keep 1..N nuclei (bi/tri/tetranucleated); >N excluded as under-segmented
+      qc_nucleus_fraction: true        # toggle: skip cells where the outline only wraps the nucleus
+      max_nucleus_fraction: 0.9        # above this, the cell outline was drawn around the nucleus only
+      exclude_stack_end: true          # toggle: skip z-stack cells whose nucleus peaks in the first or last layer
+      # --- Dev-only 3D segmentation ---
+      segmentation_3d: false           # dev-only: Cellpose native do_3D=True (best when anisotropy <= 4, e.g. z <= 1 um)
+      anisotropy: null                 # null = auto (z_um / um_conversion); only used when segmentation_3d is true
 
 app:
   server_name: 0.0.0.0        # reachable from other computers on the LAN
   server_port: 7860
   default_language: zh        # zh | en
   result_retention_minutes: 120
+  results_dir: runs                 # persistent background-job outputs (gitignored)
+  result_retention_hours: 72        # keep completed runs on disk for this many hours
+  max_saved_runs: 20                # max finished runs kept on disk
+  cleanup_inputs_after_run: true    # remove staged input copies once a run finishes
+  job_poll_interval_s: 1.5          # UI progress polling interval (seconds)
+  max_browser_history: 10           # recent runs remembered per tab in browser localStorage
   # Counting tab: an image put in the other color's box is counted as the color it shows. It is taken as
   # green or red only with at least stain_min_px clearly green/red pixels (that channel above both others
   # by stain_margin) and stain_dominance times as many as of the other color; otherwise the box decides.

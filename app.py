@@ -1,4 +1,5 @@
 import dataclasses
+import html as html_lib
 import json
 import logging
 import re
@@ -18,6 +19,7 @@ from PIL import Image
 
 from config import get_config, merge_overrides, profile_config
 from i18n import LANGUAGES, localize_columns, t
+from jobs import ACTIVE_STATUSES, JobCancelled, JobConfig, JobManager, RunStore
 from presets import DEFAULT_PRESET, PresetStore
 from profiles import DEFAULT_PROFILE, PROFILES, offered
 from profiles.base import BOOL, COUNT_STAINS, HSV, ModelUnavailable
@@ -30,6 +32,9 @@ APP_CFG = CONFIG["app"]
 RETENTION_S = APP_CFG["result_retention_minutes"] * 60
 HSV_MAX = (179, 255, 255)  # 8-bit OpenCV hue only spans 0-179
 PRESETS = PresetStore()
+JOB_CFG = JobConfig.from_app_config(APP_CFG, base_dir=Path(__file__).resolve().parent)
+RUN_STORE = RunStore(JOB_CFG)
+JOB_MANAGER = JobManager(RUN_STORE)
 log = logging.getLogger(__name__)
 
 _TMPDIR = Path(tempfile.mkdtemp(prefix="nhri_"))
@@ -232,12 +237,12 @@ def flatten_settings(spec, cfg):
 class Batch:
     """Collects the outputs of one analysis run."""
 
-    def __init__(self, lang, profile, settings, preset=DEFAULT_PRESET):
+    def __init__(self, lang, profile, settings, preset=DEFAULT_PRESET, run_dir=None):
         self.lang = lang
         self.profile = profile
         self.settings = settings
         self.preset = None if preset == DEFAULT_PRESET else preset
-        self.dir = new_run_dir()
+        self.dir = Path(run_dir) if run_dir is not None else new_run_dir()
         self.gallery, self.crops, self.summary, self.details, self.warnings = [], [], [], [], []
 
     def t(self, key, **kwargs):
@@ -273,8 +278,10 @@ class Batch:
             row = {"profile": self.profile, "filename": self.filename, **self.sample, "result_image": names[cell["image"]]}
             row.update({k: v for k, v in cell.items() if k != "image"})
             if crop is not None:
-                row["crop_image"] = self.save(crop, f"cell_{cell['cell_id']}",
-                                              self.t("cap_cell", name=self.stem, id=cell["cell_id"]), gallery=self.crops)
+                n_nuc = cell.get("n_nuclei", 1)
+                cap = (self.t("cap_cell_multi", name=self.stem, id=cell["cell_id"], n=n_nuc)
+                       if n_nuc > 1 else self.t("cap_cell", name=self.stem, id=cell["cell_id"]))
+                row["crop_image"] = self.save(crop, f"cell_{cell['cell_id']}", cap, gallery=self.crops)
             self.details.append(row)
         self.row.update(r["summary"])
         self.warn(r["warning"], **r["warning_args"])
@@ -283,8 +290,8 @@ class Batch:
         if key:
             self.warnings.append(f"**{self.filename}**: {self.t(key, **kwargs)}")
 
-    def outputs(self, prefix, plots=None):
-        """Write CSVs, the settings used and the zip; return everything a tab can display.
+    def save_outputs(self, prefix, plots=None):
+        """Write CSVs, settings JSON and the ZIP; return JSON-serializable output references for manifest.json.
         plots: {per-cell metric: axis label} to draw as SuperPlots, with a per-larva CSV (needs group and larva)."""
         report("stage_tables")
         cells = pd.DataFrame(self.details)
@@ -296,12 +303,13 @@ class Batch:
             for metric, label in plots.items():
                 path = superplot(cells, metric, label, self.dir / f"{prefix}_superplot_{metric}.png")
                 self.gallery.append((path, self.t("cap_superplot", what=self.t(f"col_{metric}"))))
-        csvs = []
+        csvs, table_paths = [], {}
         for name, df in tables.items():
             if not df.empty:
                 path = self.dir / f"{prefix}_{name}.csv"
                 df.to_csv(path, index=False, encoding="utf-8-sig")  # BOM so Excel reads non-ASCII names
                 csvs.append(str(path))
+                table_paths[name] = str(path)
         files = [p for p, _ in self.gallery + self.crops] + csvs
         zip_path = None
         if files:
@@ -317,12 +325,29 @@ class Batch:
                     zf.write(p, Path(p).name)
         return {
             "warnings": "\n".join([self.t("warnings")] + [f"- {w}" for w in self.warnings]) if self.warnings else "",
-            "gallery": self.gallery,
-            "crops": self.crops,
-            "summary": localize_columns(tables["summary"], self.lang),
-            "details": localize_columns(tables["cells"], self.lang),
-            "csv": csvs or None,
+            "gallery": [[p, cap] for p, cap in self.gallery],
+            "crops": [[p, cap] for p, cap in self.crops],
+            "summary_csv": table_paths.get("summary"),
+            "details_csv": table_paths.get("cells"),
+            "csv": csvs,
             "zip": zip_path,
+        }
+
+    def outputs(self, prefix, plots=None):
+        """Convenience wrapper returning localized DataFrames alongside saved artifacts."""
+        saved = self.save_outputs(prefix, plots)
+        def _read_loc(path):
+            if not path or not Path(path).exists():
+                return pd.DataFrame()
+            return localize_columns(pd.read_csv(path), self.lang)
+        return {
+            "warnings": saved["warnings"],
+            "gallery": [(p, cap) for p, cap in saved["gallery"]],
+            "crops": [(p, cap) for p, cap in saved["crops"]],
+            "summary": _read_loc(saved["summary_csv"]),
+            "details": _read_loc(saved["details_csv"]),
+            "csv": saved["csv"] or None,
+            "zip": saved["zip"],
         }
 
 
@@ -346,92 +371,174 @@ TABS = [
 ]
 
 
-def make_handler(tab, names):
-    uploads = tab.get("uploads", UPLOAD_ANY)
+def _make_bg_tracker(show, lang, units, uses_model):
+    """Tracker whose progress callback writes directly into JobManager instead of a WebSocket Progress bar."""
+    gpu = device_name()
+    device = "" if not uses_model else t("device_gpu", lang, name=gpu) if gpu else t("device_cpu", lang)
+    stall = APP_CFG["stall_warning_cpu_s"] if uses_model and not gpu else APP_CFG["stall_warning_s"]
+    return Tracker(show, lang, units, stall, device)
 
-    def run(lang, profile, *inputs, progress=gr.Progress()):
-        # Inputs: one file list per upload box, the sample table on tabs with samples, active preset per profile,
-        # then settings for every offered profile (see build_tab); keep only the selected profile's settings
-        jobs = [(f, cell_type) for (_, cell_type), files in zip(uploads, inputs) for f in files or []]
-        values = iter(inputs[len(uploads):])
-        table = next(values) if tab.get("samples") else None
-        samples = {} if table is None else \
-            {row[0]: dict(zip(SAMPLE_COLUMNS, row)) for row in table.itertuples(index=False)}
-        selected_presets = {name: next(values) for name in names}
-        cfgs = {name: {a: parse_settings(PROFILES[name].ANALYSES[a].settings, profile_config(name, a), values)
-                       for a in tab["analyses"]}
-                for name in names}[profile]
-        batch = Batch(lang, profile, cfgs, preset=selected_presets[profile])
-        analyses = PROFILES[profile].ANALYSES
-        default_px = next((c["um_conversion"] for c in cfgs.values() if "um_conversion" in c), None)
-        taken = set()
-        # Work units: one per selected layer to analyze (from the sample table), else one per file
-        def selected_layers(row):
-            total = max(1, int(row["layers"]))
-            s, e = clamp_z_range(row["z_start"], row["z_end"], total)
-            return e - s + 1
-        units = sum(selected_layers(row) for row in samples.values() if row["analyse"]) or len(jobs)
-        with make_tracker(progress, lang, units, uses_model="cell" in tab["analyses"]) as tracker:
-            for file_number, (f, cell_type) in enumerate(jobs, 1):
-                file_label = batch.t("progress_file", i=file_number, n=len(jobs), name=Path(f).name)
-                tracker.image([file_label], 0)
-                report("stage_read")
-                stacks = load_unique(f, taken)
-                if not stacks:
-                    batch.begin(f, Path(f).stem)
-                    batch.warn("warn_read_failed")
-                for s in stacks:
-                    sample = (samples.get(s.name) or dict(zip(SAMPLE_COLUMNS, sample_row(s)))) \
-                        if tab.get("samples") else None
-                    if sample is None:
-                        batch.begin(f, s.name)
-                    elif not sample["analyse"]:
-                        continue
-                    else:  # table values replace the file's; empty pixel size = Advanced Settings value
-                        z_start, z_end = clamp_z_range(sample["z_start"], sample["z_end"], len(s.planes))
-                        s = dataclasses.replace(s, planes=s.planes[z_start - 1 : z_end], z_offset=z_start - 1,
-                                                px_um=number(sample["px_um"]) or default_px,
-                                                z_um=number(sample["z_um"]))
-                        batch.begin(f, s.name, {k: text(sample[k]) for k in ("group", "larva")},
-                                    {"layers": len(s.planes), "px_um": s.px_um, "z_um": s.z_um})
-                    series = [s.name] if s.name != Path(f).stem else []
-                    tracker.image([file_label] + series, len(s.planes) if tab.get("samples") else 1 / len(stacks))
-                    if len(s.planes) > 1 and not all(analyses[a].stacks for a in tab["analyses"]):
-                        batch.warn("warn_stack_needs_profile",
-                                   profile=t(f"profile_{stack_profile(names, tab['analyses'])}", lang))
-                        tracker.finish_image()
-                        continue
-                    kwargs = {}
-                    if cell_type:
-                        detected = stained_cell_type(s.planes[0])
-                        if detected and detected != cell_type:  # put in the other box: count what it shows
-                            batch.warn(f"warn_upload_is_{detected}")
-                            cell_type = detected
-                        kwargs = {"cell_types": (cell_type,)}
-                    try:
-                        for position, a in enumerate(tab["analyses"]):
-                            cfg = cfgs[a] if not s.px_um or "um_conversion" not in cfgs[a] else \
-                                {**cfgs[a], "um_conversion": s.px_um}
-                            report(f"stage_run_{a}", position / len(tab["analyses"]))
-                            r = analyses[a].run(s if analyses[a].stacks else s.planes[0], cfg, **kwargs)
-                            report("stage_save_results")
-                            batch.add(r)
-                    except ModelUnavailable as e:
-                        log.exception("Model unavailable")
-                        batch.warn(e.args[0])
-                    except torch.cuda.OutOfMemoryError:
-                        log.exception("GPU out of memory at: %s", tracker.location("en"))
-                        batch.warn("warn_gpu_memory", where=tracker.location())
-                        torch.cuda.empty_cache()
-                    except Exception:
-                        log.exception("Analysis failed at: %s", tracker.location("en"))
-                        batch.warn("warn_unexpected_error_at", where=tracker.location())
-                    batch.end()
+
+def _execute_tab_run(tab, names, lang, profile, samples, cfgs, preset, run_dir, jobs, is_cancelled, on_progress):
+    """Run one tab's analysis inside the background worker, checking cancellation between files/stacks."""
+    batch = Batch(lang, profile, cfgs, preset=preset, run_dir=run_dir)
+    analyses = PROFILES[profile].ANALYSES
+    default_px = next((c["um_conversion"] for c in cfgs.values() if "um_conversion" in c), None)
+    taken = set()
+
+    def selected_layers(row):
+        total = max(1, int(row["layers"]))
+        s, e = clamp_z_range(row["z_start"], row["z_end"], total)
+        return e - s + 1
+
+    units = sum(selected_layers(row) for row in samples.values() if row["analyse"]) or max(len(jobs), 1)
+    with _make_bg_tracker(on_progress, lang, units, uses_model="cell" in tab["analyses"]) as tracker:
+        for file_number, (f, cell_type) in enumerate(jobs, 1):
+            if is_cancelled():
+                raise JobCancelled()
+            file_label = batch.t("progress_file", i=file_number, n=len(jobs), name=Path(f).name)
+            tracker.image([file_label], 0)
+            report("stage_read")
+            stacks = load_unique(f, taken)
+            if not stacks:
+                batch.begin(f, Path(f).stem)
+                batch.warn("warn_read_failed")
+            for s in stacks:
+                if is_cancelled():
+                    raise JobCancelled()
+                sample = (samples.get(s.name) or dict(zip(SAMPLE_COLUMNS, sample_row(s)))) \
+                    if tab.get("samples") else None
+                if sample is None:
+                    batch.begin(f, s.name)
+                elif not sample["analyse"]:
+                    continue
+                else:  # table values replace the file's; empty pixel size = Advanced Settings value
+                    z_start, z_end = clamp_z_range(sample["z_start"], sample["z_end"], len(s.planes))
+                    s = dataclasses.replace(s, planes=s.planes[z_start - 1 : z_end], z_offset=z_start - 1,
+                                            px_um=number(sample["px_um"]) or default_px,
+                                            z_um=number(sample["z_um"]))
+                    batch.begin(f, s.name, {k: text(sample[k]) for k in ("group", "larva")},
+                                {"layers": len(s.planes), "px_um": s.px_um, "z_um": s.z_um})
+                series = [s.name] if s.name != Path(f).stem else []
+                tracker.image([file_label] + series, len(s.planes) if tab.get("samples") else 1 / len(stacks))
+                if len(s.planes) > 1 and not all(analyses[a].stacks for a in tab["analyses"]):
+                    batch.warn("warn_stack_needs_profile",
+                               profile=t(f"profile_{stack_profile(names, tab['analyses'])}", lang))
                     tracker.finish_image()
-            tracker.image([], 0)
-            out = batch.outputs(tab["prefix"], tab.get("plots"))
-        return [out[k] for k in tab["outputs"]]
-    return run
+                    continue
+                kwargs = {}
+                if cell_type:
+                    detected = stained_cell_type(s.planes[0])
+                    if detected and detected != cell_type:  # put in the other box: count what it shows
+                        batch.warn(f"warn_upload_is_{detected}")
+                        cell_type = detected
+                    kwargs = {"cell_types": (cell_type,)}
+                try:
+                    for position, a in enumerate(tab["analyses"]):
+                        if is_cancelled():
+                            raise JobCancelled()
+                        cfg = cfgs[a] if not s.px_um or "um_conversion" not in cfgs[a] else \
+                            {**cfgs[a], "um_conversion": s.px_um}
+                        report(f"stage_run_{a}", position / len(tab["analyses"]))
+                        r = analyses[a].run(s if analyses[a].stacks else s.planes[0], cfg, **kwargs)
+                        report("stage_save_results")
+                        batch.add(r)
+                except JobCancelled:
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                    raise
+                except ModelUnavailable as e:
+                    log.exception("Model unavailable")
+                    batch.warn(e.args[0])
+                except torch.cuda.OutOfMemoryError:
+                    log.exception("GPU out of memory at: %s", tracker.location("en"))
+                    batch.warn("warn_gpu_memory", where=tracker.location())
+                    torch.cuda.empty_cache()
+                except Exception:
+                    log.exception("Analysis failed at: %s", tracker.location("en"))
+                    batch.warn("warn_unexpected_error_at", where=tracker.location())
+                batch.end()
+                tracker.finish_image()
+        if is_cancelled():
+            raise JobCancelled()
+        tracker.image([], 0)
+        return batch.save_outputs(tab["prefix"], tab.get("plots"))
+
+
+def render_job_banner(status_dict, lang):
+    """Render a compact HTML progress/status bar for a background job."""
+    if not status_dict:
+        return ""
+    st = status_dict.get("status", "")
+    rid = status_dict.get("run_id", "")
+    pct = int(round(float(status_dict.get("fraction", 0.0)) * 100))
+    detail = status_dict.get("message") or ""
+    if st == "queued":
+        headline = t("job_status_queued", lang, pos=max(1, int(status_dict.get("queue_pos", 1))), id=rid)
+        accent, bg = "#2563eb", "#eff6ff"
+    elif st == "running":
+        headline = t("job_status_running", lang, pct=pct, id=rid)
+        accent, bg = "#2563eb", "#eff6ff"
+    elif st == "cancelling":
+        headline = t("job_status_cancelling", lang, id=rid)
+        accent, bg = "#d97706", "#fffbeb"
+    elif st == "done":
+        headline = t("job_status_done", lang, time=status_dict.get("created_iso", ""),
+                     n=status_dict.get("n_files", 0), id=rid)
+        accent, bg = "#16a34a", "#f0fdf4"
+        pct = 100
+    elif st == "cancelled":
+        headline = t("job_status_cancelled", lang, id=rid)
+        accent, bg = "#64748b", "#f8fafc"
+    elif st == "interrupted":
+        headline = t("job_status_interrupted", lang, id=rid)
+        accent, bg = "#d97706", "#fffbeb"
+    else:
+        headline = t("job_status_failed", lang, error=status_dict.get("error") or "unknown", id=rid)
+        accent, bg = "#dc2626", "#fef2f2"
+
+    bar = ""
+    if st in ("queued", "running", "cancelling"):
+        bar = (
+            f'<div style="height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-top:8px;">'
+            f'<div style="width:{max(pct, 2)}%;height:100%;background:{accent};transition:width .35s ease;"></div>'
+            f'</div>'
+        )
+    sub = (
+        f'<div style="font-size:12.5px;color:#475569;margin-top:4px;word-break:break-word;">{html_lib.escape(detail)}</div>'
+        if detail and st in ("running", "cancelling") else ""
+    )
+    return (
+        f'<div style="border:1px solid {accent}33;border-left:4px solid {accent};background:{bg};'
+        f'border-radius:8px;padding:10px 14px;font-size:13.5px;color:#0f172a;">'
+        f'<div style="font-weight:600;">{html_lib.escape(headline)}</div>{sub}{bar}</div>'
+    )
+
+
+def recent_run_choices(browser_runs, tab_prefix, lang, extra_id=None):
+    """Build dropdown choices for this browser's recent runs in one tab."""
+    ids = list((browser_runs or {}).get(tab_prefix, []))
+    if extra_id and extra_id not in ids:
+        ids.insert(0, extra_id)
+    choices = []
+    for st in JOB_MANAGER.list_statuses(ids, tab_prefix=tab_prefix):
+        rid = st["run_id"]
+        state_lbl = t(f"job_state_{st.get('status', 'failed')}", lang)
+        when = (st.get("created_iso") or "")[5:16]  # MM-DD HH:MM
+        n_files = st.get("n_files", 0)
+        label = f"{when} · {n_files} 檔 · {state_lbl} [{rid}]" if lang == "zh" else \
+            f"{when} · {n_files} file(s) · {state_lbl} [{rid}]"
+        choices.append((label, rid))
+    return choices
+
+
+def record_browser_run(browser_runs, tab_prefix, run_id):
+    """Prepend run_id to this browser's per-tab history, capped at max_browser_history."""
+    updated = {k: list(v) for k, v in (browser_runs or {}).items() if isinstance(v, list)}
+    hist = [rid for rid in updated.get(tab_prefix, []) if rid != run_id]
+    hist.insert(0, run_id)
+    updated[tab_prefix] = hist[: JOB_CFG.max_browser_history]
+    return updated
 
 
 # ---------------------------------------------------------------------------
@@ -604,8 +711,12 @@ def wire_preset_bar(controls, lang, scope, analyses, profile_name, panel_setting
     delete_btn.click(on_delete, inputs=[lang, dropdown], outputs=[dropdown, name_box, *panel_settings])
 
 
-def build_tab(tr, lang, tab):
+def build_tab(app, tr, lang, browser_runs, tab):
     names = offered(tab["analyses"])
+    uploads = tab.get("uploads", UPLOAD_ANY)
+    prefix = tab["prefix"]
+    output_keys = tab["outputs"]
+
     with tr(gr.Tab, tab["label"]):
         with gr.Row(visible=len(names) > 1):  # method selector only where there is a choice
             profile = tr.add(gr.Dropdown, lambda lang: {"label": t("profile", lang),
@@ -618,11 +729,11 @@ def build_tab(tr, lang, tab):
                 with gr.Row():
                     file_types = PLAIN_TYPES + (STACK_TYPES if tab.get("samples") else [])
                     files = [tr(gr.File, label, file_count="multiple", file_types=file_types, min_width=240)
-                             for label, _ in tab.get("uploads", UPLOAD_ANY)]
+                             for label, _ in uploads]
                 preview = tr(gr.Gallery, "preview", columns=4, height=150, object_fit="contain",
                              elem_classes="fit-gallery", interactive=False)
             button = tr(gr.Button, tab["button"], prop="value", variant="primary", scale=0)
-        status = [gr.Markdown(""), gr.State([])]  # upload / run status line and its notes, kept for re-rendering
+        status = [gr.Markdown(""), gr.State([])]  # upload status line and its notes, kept for re-rendering
         samples, z_controls = [], []
         if tab.get("samples"):
             with gr.Row(visible=False) as z_row:
@@ -646,7 +757,7 @@ def build_tab(tr, lang, tab):
         with tr(gr.Accordion, "advanced", open=False):
             for name in names:
                 with gr.Column(visible=name == DEFAULT_PROFILE) as panels[name]:
-                    scope = f"{tab['prefix']}:{name}"
+                    scope = f"{prefix}:{name}"
                     preset_controls = build_preset_bar(tr, scope)
                     panel_settings = []
                     for a in tab["analyses"]:
@@ -657,29 +768,170 @@ def build_tab(tr, lang, tab):
                     preset_dds.append(preset_controls[0])
                     settings += panel_settings
 
+        # Background job status bar, cancel button, and per-browser recent runs selector
+        with gr.Row(equal_height=True):
+            job_banner = gr.HTML(value="", visible=False, scale=5)
+            cancel_btn = tr(gr.Button, "job_cancel", prop="value", variant="stop", scale=0, min_width=110, visible=False)
+        recent_dd = tr.add(gr.Dropdown, lambda l: {"label": t("job_recent", l)},
+                           choices=[], value=None, visible=False, interactive=True)
+        active_run = gr.State(None)
+        loaded_run = gr.State(None)
+        poll_timer = gr.Timer(value=JOB_CFG.poll_interval_s, active=False)
+
         outputs = {
             "warnings": gr.Markdown(""),
             "gallery": tr(gr.Gallery, "results", columns=tab["columns"], height=600,
                           object_fit="contain", elem_classes=["fit-gallery", "stack-on-phone"], interactive=False),
         }
-        if "crops" in tab["outputs"]:
+        if "crops" in output_keys:
             outputs["crops"] = tr(gr.Gallery, "crops", columns=6, object_fit="contain", interactive=False)
-        if "summary" in tab["outputs"]:
+        if "summary" in output_keys:
             outputs["summary"] = tr(gr.Dataframe, "summary_table")
             outputs["details"] = tr(gr.Dataframe, "details_table")
         with gr.Row():
-            if "csv" in tab["outputs"]:
+            if "csv" in output_keys:
                 outputs["csv"] = tr(gr.File, "csv", file_count="multiple")
             outputs["zip"] = tr(gr.File, "zip")
+        output_components = [outputs[k] for k in output_keys]
+
+        def _render_state(run_id, cur_lang, cur_loaded, cur_browser, force_load=False):
+            """Sync banner, cancel button, timer, recent list, and result outputs for one run_id."""
+            choices = recent_run_choices(cur_browser, prefix, cur_lang, extra_id=run_id)
+            dd_update = gr.update(choices=choices, value=run_id if any(v == run_id for _, v in choices) else None,
+                                  visible=bool(choices))
+            no_change = [gr.update()] * len(output_components)
+            st = JOB_MANAGER.get_status(run_id)
+            if not st:
+                return [
+                    gr.update(value="", visible=False),
+                    gr.update(visible=False),
+                    gr.Timer(active=False),
+                    dd_update,
+                    cur_loaded,
+                    *no_change,
+                ]
+            status_str = st.get("status", "")
+            is_active = status_str in ACTIVE_STATUSES
+            banner = gr.update(value=render_job_banner(st, cur_lang), visible=True)
+            cancel_upd = gr.update(visible=status_str in ("queued", "running"))
+            timer_upd = gr.Timer(active=is_active)
+
+            if status_str == "done" and (force_load or cur_loaded != run_id):
+                loaded = JOB_MANAGER.load_outputs(run_id, cur_lang, localize_columns)
+                if loaded is not None:
+                    return [
+                        banner, cancel_upd, timer_upd, dd_update, run_id,
+                        *[loaded[k] for k in output_keys],
+                    ]
+            return [banner, cancel_upd, timer_upd, dd_update, cur_loaded, *no_change]
+
+        def on_submit(cur_lang, cur_profile, cur_browser, *inputs):
+            jobs = [(f, cell_type) for (_, cell_type), flist in zip(uploads, inputs) for f in flist or []]
+            if not jobs:
+                gr.Warning(t("job_no_files", cur_lang))
+                return [
+                    cur_browser, gr.update(), gr.update(),
+                    gr.update(), gr.update(), gr.Timer(active=False), gr.update(),
+                ]
+            values = iter(inputs[len(uploads):])
+            table = next(values) if tab.get("samples") else None
+            samples_map = {} if table is None else \
+                {row[0]: dict(zip(SAMPLE_COLUMNS, row)) for row in table.itertuples(index=False)}
+            selected_presets = {name: next(values) for name in names}
+            cfgs = {name: {a: parse_settings(PROFILES[name].ANALYSES[a].settings, profile_config(name, a), values)
+                           for a in tab["analyses"]}
+                    for name in names}[cur_profile]
+            preset_name = selected_presets[cur_profile]
+
+            def worker(run_dir, staged_jobs, is_cancelled, on_progress):
+                return _execute_tab_run(
+                    tab, names, cur_lang, cur_profile, samples_map, cfgs, preset_name,
+                    run_dir, staged_jobs, is_cancelled, on_progress,
+                )
+
+            run_id = JOB_MANAGER.submit(prefix, cur_profile, jobs, worker, metadata={"preset": preset_name})
+            new_browser = record_browser_run(cur_browser, prefix, run_id)
+            st = JOB_MANAGER.get_status(run_id)
+            choices = recent_run_choices(new_browser, prefix, cur_lang, extra_id=run_id)
+            return [
+                new_browser,
+                run_id,
+                None,
+                gr.update(value=render_job_banner(st, cur_lang), visible=True),
+                gr.update(visible=True),
+                gr.Timer(active=True),
+                gr.update(choices=choices, value=run_id, visible=bool(choices)),
+            ]
+
+        def on_poll(run_id, cur_lang, cur_loaded, cur_browser):
+            return _render_state(run_id, cur_lang, cur_loaded, cur_browser, force_load=False)
+
+        def on_cancel(run_id, cur_lang, cur_loaded, cur_browser):
+            if run_id:
+                JOB_MANAGER.cancel(run_id)
+            return _render_state(run_id, cur_lang, cur_loaded, cur_browser, force_load=False)
+
+        def on_select_recent(selected_id, cur_lang, cur_loaded, cur_browser):
+            if not selected_id:
+                return [None, *_render_state(None, cur_lang, cur_loaded, cur_browser, force_load=False)]
+            return [selected_id, *_render_state(selected_id, cur_lang, cur_loaded, cur_browser, force_load=True)]
+
+        def on_load(cur_lang, cur_browser, request: gr.Request):
+            query_id = request.query_params.get("run") if request else None
+            target_id = None
+            if query_id:
+                q_st = JOB_MANAGER.get_status(query_id)
+                if q_st and q_st.get("tab") == prefix:
+                    target_id = query_id
+            if target_id is None:
+                valid = JOB_MANAGER.list_statuses(list((cur_browser or {}).get(prefix, [])), tab_prefix=prefix)
+                if valid:
+                    target_id = valid[0]["run_id"]
+            if target_id is None:
+                return [None, *_render_state(None, cur_lang, None, cur_browser, force_load=False)]
+            return [target_id, *_render_state(target_id, cur_lang, None, cur_browser, force_load=True)]
+
+        def on_lang_refresh(cur_lang, run_id, cur_loaded, cur_browser):
+            return _render_state(run_id, cur_lang, cur_loaded, cur_browser, force_load=bool(cur_loaded))
 
         quiet = {"queue": False, "show_progress": "hidden"}
-        running = [(None, "run_hint", {})]
-        button.click(lambda lang: (render_notes(lang, running), running), inputs=[lang], outputs=status, **quiet
-                     ).then(make_handler(tab, names), inputs=[lang, profile, *files, *samples[:1], *preset_dds] + settings,
-                            outputs=[outputs[k] for k in tab["outputs"]]
-                            ).then(lambda: ("", []), outputs=status, **quiet)
+        poll_outputs = [job_banner, cancel_btn, poll_timer, recent_dd, loaded_run, *output_components]
+
+        button.click(
+            on_submit,
+            inputs=[lang, profile, browser_runs, *files, *samples[:1], *preset_dds] + settings,
+            outputs=[browser_runs, active_run, loaded_run, job_banner, cancel_btn, poll_timer, recent_dd],
+            show_progress="hidden",
+        )
+        poll_timer.tick(
+            on_poll,
+            inputs=[active_run, lang, loaded_run, browser_runs],
+            outputs=poll_outputs,
+            show_progress="hidden",
+        )
+        cancel_btn.click(
+            on_cancel,
+            inputs=[active_run, lang, loaded_run, browser_runs],
+            outputs=poll_outputs,
+            **quiet,
+        )
+        recent_dd.input(
+            on_select_recent,
+            inputs=[recent_dd, lang, loaded_run, browser_runs],
+            outputs=[active_run, *poll_outputs],
+            show_progress="hidden",
+        )
+        app.load(
+            on_load,
+            inputs=[lang, browser_runs],
+            outputs=[active_run, *poll_outputs],
+            show_progress="hidden",
+        )
+
         lang.change(render_notes, inputs=[lang, status[1]], outputs=[status[0]])
         lang.change(describe, inputs=[lang, profile], outputs=[description])
+        lang.change(on_lang_refresh, inputs=[lang, active_run, loaded_run, browser_runs],
+                    outputs=poll_outputs, show_progress="hidden")
         if samples:  # headers follow the language; the run reads the columns by position (SAMPLE_COLUMNS)
             lang.change(lambda lang, df, notes: (df.set_axis(sample_headers(lang), axis=1), render_notes(lang, notes)),
                         inputs=[lang, samples[0], samples[2]], outputs=samples[:2])
@@ -693,12 +945,17 @@ def build_app():
     tr = Translatable(default_lang)
     with gr.Blocks(title="Zebrafish Liver Analysis Tool", delete_cache=(RETENTION_S, RETENTION_S),
                    analytics_enabled=False) as app:  # no usage reports to Gradio / Hugging Face
+        browser_runs = gr.BrowserState(
+            default_value={},
+            storage_key="nhri_recent_runs",
+            secret=RUN_STORE.browser_secret(),
+        )
         with gr.Row(equal_height=True):
             with gr.Column(scale=1, min_width=320):  # wraps the language toggle below the title on phones
                 tr(gr.Markdown, "title", prop="value")
             lang = gr.Radio(LANGUAGES, value=default_lang, show_label=False, container=False, scale=0, min_width=200)
         for tab in TABS:
-            build_tab(tr, lang, tab)
+            build_tab(app, tr, lang, browser_runs, tab)
         lang.change(tr.relabel, inputs=[lang], outputs=tr.components)
     return app
 
@@ -734,4 +991,11 @@ if __name__ == "__main__":
     gpu = device_name()
     print(f"Models run on: GPU ({gpu})\n" if gpu else
           "Models run on: CPU (no usable GPU found; cell analysis will be much slower)\n")
-    app.launch(server_name=HOST, server_port=PORT, quiet=True, css=CSS, head=stale_page_head())
+    app.launch(
+        server_name=HOST,
+        server_port=PORT,
+        quiet=True,
+        css=CSS,
+        head=stale_page_head(),
+        allowed_paths=[str(RUN_STORE.root)],
+    )

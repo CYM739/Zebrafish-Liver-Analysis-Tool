@@ -5,7 +5,9 @@ a plain image is a stack of one plane. Leica metadata (pixel size, z step, chann
 comes from the same XML in both Leica sources.
 """
 import logging
+import os
 import re
+import time
 import zipfile
 import zlib
 import xml.etree.ElementTree as ET
@@ -40,22 +42,83 @@ class Stack:
     z_offset: int = 0         # original 0-based index of planes[0] when sliced
 
 
+_READ_RETRY_EXCEPTIONS = (OSError, EOFError, zipfile.BadZipFile)
+_STABLE_POLL_S = 0.25
+_STABLE_CHECKS = 2
+_STABLE_TIMEOUT_S = 30.0
+_READ_MAX_ATTEMPTS = 3
+
+
+def _file_signature(path):
+    """Return (size, mtime_ns) for a file, or None if it is not accessible yet."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime_ns)
+
+
+def _wait_until_stable(path, *, poll_s=_STABLE_POLL_S, checks=_STABLE_CHECKS, timeout_s=_STABLE_TIMEOUT_S):
+    """Wait until a file's size and mtime stop changing.
+
+    On Windows, Gradio's upload endpoint falls back to a background ``shutil.move``
+    (which truncates and copies byte-by-byte) whenever a re-uploaded file's SHA256
+    cache path already exists. Waiting for stability lets the copy finish before
+    retrying the read. Returns True if the file changed while waiting.
+    """
+    initial = _file_signature(path)
+    prev, stable, changed = initial, 0, False
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        time.sleep(poll_s)
+        cur = _file_signature(path)
+        if cur != initial:
+            changed = True
+        if cur is not None and cur[0] > 0 and cur == prev:
+            stable += 1
+            if stable >= checks:
+                return changed
+        else:
+            prev, stable = cur, 0
+    return changed
+
+
 def read_image(path):
     """BGR image from a file path (Unicode-safe), or None."""
     return cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
 
 
-def load(path):
+def load(path, *, max_attempts=_READ_MAX_ATTEMPTS, poll_s=_STABLE_POLL_S,
+         checks=_STABLE_CHECKS, timeout_s=_STABLE_TIMEOUT_S):
     """Stacks in one uploaded file; empty when it cannot be read."""
     reader = {".lif": _lif, ".zip": _export}.get(Path(path).suffix.lower())
-    if reader:
-        try:
-            return reader(path)
-        except Exception:  # corrupt or unexpected file: reported to the user as unreadable
-            log.exception("Could not read %s", path)
-            return []
-    img = read_image(path)
-    return [] if img is None else [Stack(Path(path).stem, img[None])]
+    for attempt in range(1, max_attempts + 1):
+        if reader:
+            try:
+                return reader(path)
+            except _READ_RETRY_EXCEPTIONS as exc:
+                if attempt == max_attempts:
+                    log.exception("Could not read %s", path)
+                    return []
+                log.warning("Read interrupted for %s (%s); waiting for upload cache copy to settle (attempt %d/%d)",
+                            path, exc, attempt, max_attempts)
+                changed = _wait_until_stable(path, poll_s=poll_s, checks=checks, timeout_s=timeout_s)
+                if attempt >= 2 and not changed:
+                    log.exception("Could not read %s", path)
+                    return []
+            except Exception:  # corrupt or unexpected file: reported to the user as unreadable
+                log.exception("Could not read %s", path)
+                return []
+        else:
+            img = read_image(path)
+            if img is not None:
+                return [Stack(Path(path).stem, img[None])]
+            if attempt == max_attempts:
+                return []
+            changed = _wait_until_stable(path, poll_s=poll_s, checks=checks, timeout_s=timeout_s)
+            if attempt >= 2 and not changed:
+                return []
+    return []
 
 
 def _leica(xml):

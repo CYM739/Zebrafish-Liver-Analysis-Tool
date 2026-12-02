@@ -9,3 +9,5 @@ gradio.log
 /models/
 /.hf/
 /presets.json
+/docs/
+/runs/
