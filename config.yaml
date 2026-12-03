@@ -111,6 +111,13 @@ app:
   cleanup_inputs_after_run: true    # remove staged input copies once a run finishes
   job_poll_interval_s: 1.5          # UI progress polling interval (seconds)
   max_browser_history: 10           # recent runs remembered per tab in browser localStorage
+  hardware_monitor:
+    enabled: true                   # show live GPU/CPU/RAM status bar in the UI header
+    poll_interval_s: 3.0            # hardware telemetry refresh interval (seconds)
+    gpu_temp_warn_c: 72             # amber temperature badge threshold (°C)
+    gpu_temp_hot_c: 80              # red temperature badge threshold (°C)
+    cpu_temp_warn_c: 75             # amber threshold (°C, shown when OS exposes CPU temp)
+    cpu_temp_hot_c: 85              # red threshold (°C)
   # Counting tab: an image put in the other color's box is counted as the color it shows. It is taken as
   # green or red only with at least stain_min_px clearly green/red pixels (that channel above both others
   # by stain_margin) and stain_dominance times as many as of the other color; otherwise the box decides.

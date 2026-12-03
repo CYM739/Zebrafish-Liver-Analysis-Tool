@@ -18,6 +18,7 @@ import torch
 from PIL import Image
 
 from config import get_config, merge_overrides, profile_config
+from hardware import HardwareMonitor, HardwareMonitorConfig, temp_level
 from i18n import LANGUAGES, localize_columns, t
 from jobs import ACTIVE_STATUSES, JobCancelled, JobConfig, JobManager, RunStore
 from presets import DEFAULT_PRESET, PresetStore
@@ -35,6 +36,8 @@ PRESETS = PresetStore()
 JOB_CFG = JobConfig.from_app_config(APP_CFG, base_dir=Path(__file__).resolve().parent)
 RUN_STORE = RunStore(JOB_CFG)
 JOB_MANAGER = JobManager(RUN_STORE)
+HW_CFG = HardwareMonitorConfig.from_app_config(APP_CFG)
+HW_MONITOR = HardwareMonitor(HW_CFG)
 log = logging.getLogger(__name__)
 
 _TMPDIR = Path(tempfile.mkdtemp(prefix="nhri_"))
@@ -463,6 +466,78 @@ def _execute_tab_run(tab, names, lang, profile, samples, cfgs, preset, run_dir, 
             raise JobCancelled()
         tracker.image([], 0)
         return batch.save_outputs(tab["prefix"], tab.get("plots"))
+
+
+def _temp_badge(temp_c, warn_c, hot_c, lang):
+    """Render a color-coded temperature pill (green / amber / red)."""
+    lvl = temp_level(temp_c, warn_c, hot_c)
+    if lvl == "na":
+        return ""
+    palette = {
+        "ok": ("#15803d", "#dcfce7", "#86efac"),
+        "warn": ("#b45309", "#fef3c7", "#fcd34d"),
+        "hot": ("#b91c1c", "#fee2e2", "#fca5a5"),
+    }
+    fg, bg, bd = palette[lvl]
+    hot_tag = f" · {html_lib.escape(t('hw_temp_hot', lang))}" if lvl == "hot" else ""
+    return (
+        f'<span style="display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;'
+        f'font-weight:600;color:{fg};background:{bg};border:1px solid {bd};">'
+        f'{temp_c:.0f}°C{hot_tag}</span>'
+    )
+
+
+def render_hardware_bar(lang, snapshot=None):
+    """Render a compact single-line GPU/CPU/RAM status bar for the server."""
+    if not HW_CFG.enabled:
+        return ""
+    snap = snapshot if snapshot is not None else HW_MONITOR.snapshot()
+    if not snap.gpus and snap.cpu is None:
+        return ""
+
+    pills = []
+    pill_style = (
+        "display:inline-flex;align-items:center;gap:6px;padding:3px 9px;"
+        "border-radius:6px;background:#ffffff;border:1px solid #e2e8f0;color:#1e293b;"
+    )
+
+    if snap.gpus:
+        for g in snap.gpus:
+            short_name = g.name.removeprefix("NVIDIA ").strip() or f"GPU {g.index}"
+            parts = [f"<b>{html_lib.escape(short_name)}</b>"]
+            t_badge = _temp_badge(g.temp_c, HW_CFG.gpu_temp_warn_c, HW_CFG.gpu_temp_hot_c, lang)
+            if t_badge:
+                parts.append(t_badge)
+            if g.util_pct is not None:
+                parts.append(f"Util {g.util_pct:.0f}%")
+            if g.vram_used_gb is not None and g.vram_total_gb is not None:
+                parts.append(f"VRAM {g.vram_used_gb:.1f}/{g.vram_total_gb:.0f} GB")
+            if g.power_w is not None:
+                pwr = f"{g.power_w:.0f}/{g.power_limit_w:.0f} W" if g.power_limit_w else f"{g.power_w:.0f} W"
+                parts.append(pwr)
+            pills.append(f'<span style="{pill_style}">{" · ".join(parts)}</span>')
+    else:
+        pills.append(f'<span style="{pill_style}color:#64748b;">{html_lib.escape(t("hw_no_gpu", lang))}</span>')
+
+    if snap.cpu is not None:
+        cpu_parts = [f"<b>CPU</b> {snap.cpu.util_pct:.0f}%"]
+        ct_badge = _temp_badge(snap.cpu.temp_c, HW_CFG.cpu_temp_warn_c, HW_CFG.cpu_temp_hot_c, lang)
+        if ct_badge:
+            cpu_parts.append(ct_badge)
+        pills.append(f'<span style="{pill_style}">{" · ".join(cpu_parts)}</span>')
+        pills.append(
+            f'<span style="{pill_style}"><b>RAM</b> {snap.cpu.ram_used_gb:.1f}/{snap.cpu.ram_total_gb:.0f} GB '
+            f'({snap.cpu.ram_pct:.0f}%)</span>'
+        )
+
+    label = html_lib.escape(t("hw_monitor_title", lang))
+    return (
+        f'<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 10px;'
+        f'background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12.5px;'
+        f'line-height:1.4;color:#475569;margin-bottom:4px;">'
+        f'<span style="font-weight:600;color:#334155;">{label}</span>'
+        f'{"".join(pills)}</div>'
+    )
 
 
 def render_job_banner(status_dict, lang):
@@ -996,6 +1071,13 @@ def build_app():
             with gr.Column(scale=1, min_width=320):  # wraps the language toggle below the title on phones
                 tr(gr.Markdown, "title", prop="value")
             lang = gr.Radio(LANGUAGES, value=default_lang, show_label=False, container=False, scale=0, min_width=200)
+        if HW_CFG.enabled:
+            hw_bar = gr.HTML(value=render_hardware_bar(default_lang))
+            hw_timer = gr.Timer(value=HW_CFG.poll_interval_s, active=True)
+            hw_timer.tick(render_hardware_bar, inputs=[lang], outputs=[hw_bar],
+                          queue=False, show_progress="hidden")
+            lang.change(render_hardware_bar, inputs=[lang], outputs=[hw_bar],
+                        queue=False, show_progress="hidden")
         for tab in TABS:
             build_tab(app, tr, lang, browser_runs, tab)
         lang.change(tr.relabel, inputs=[lang], outputs=tr.components)

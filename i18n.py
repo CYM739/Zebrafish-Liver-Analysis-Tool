@@ -229,6 +229,12 @@ STRINGS = {
         "zh": "程式已重新啟動，請重新整理此頁面（畫面上已上傳的檔案與結果會清除）。"},
     "stale_page_button": {"en": "Refresh",
         "zh": "重新整理"},
+    "hw_monitor_title": {"en": "Server",
+        "zh": "伺服器狀態"},
+    "hw_no_gpu": {"en": "GPU: None (CPU mode)",
+        "zh": "GPU：無（CPU 模式）"},
+    "hw_temp_hot": {"en": "Hot",
+        "zh": "高溫"},
 
     # Table columns (CSV files keep the English column keys)
     "col_profile": {"en": "Method", "zh": "分析方法"},
