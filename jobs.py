@@ -198,6 +198,23 @@ class RunStore:
             log.warning("Failed to read manifest for %s: %s", run_id, e)
             return None
 
+    def list_manifests(self, tab_prefix: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:
+        """List persisted run manifests on disk, newest first."""
+        manifests: list[dict[str, Any]] = []
+        if not self.root.exists():
+            return manifests
+        for child in self.root.iterdir():
+            if not child.is_dir() or not _valid_run_id(child.name):
+                continue
+            manifest = self.read_manifest(child.name)
+            if manifest is None:
+                continue
+            if tab_prefix is not None and manifest.get("tab") != tab_prefix:
+                continue
+            manifests.append(manifest)
+        manifests.sort(key=lambda m: float(m.get("created_at") or 0.0), reverse=True)
+        return manifests[:limit] if limit is not None else manifests
+
     def cleanup_inputs(self, run_id: str) -> None:
         if not self.cfg.cleanup_inputs_after_run:
             return
@@ -329,6 +346,7 @@ class JobManager:
                     self._pending_order.remove(run_id)
                 self.store.write_manifest(run_id, live.manifest)
                 self.store.cleanup_inputs(run_id)
+                self._jobs.pop(run_id, None)
                 return "cancelled"
             live.manifest["status"] = "cancelling"
             live.manifest["updated_at"] = time.time()
@@ -366,6 +384,29 @@ class JobManager:
                 continue
             out.append(st)
         return out
+
+    def list_recent(self, tab_prefix: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:
+        """List recent server-wide runs (active + persisted) for a tab, newest first."""
+        cap = self.store.cfg.max_saved_runs if limit is None else limit
+        by_id: dict[str, dict[str, Any]] = {}
+        for manifest in self.store.list_manifests(tab_prefix=tab_prefix):
+            rid = manifest.get("run_id")
+            if rid:
+                manifest["queue_pos"] = 0
+                by_id[rid] = manifest
+        with self._lock:
+            for rid, live in self._jobs.items():
+                if tab_prefix is not None and live.manifest.get("tab") != tab_prefix:
+                    continue
+                snap = dict(live.manifest)
+                snap["queue_pos"] = (
+                    self._pending_order.index(rid) + 1
+                    if snap.get("status") == "queued" and rid in self._pending_order
+                    else 0
+                )
+                by_id[rid] = snap
+        ordered = sorted(by_id.values(), key=lambda m: float(m.get("created_at") or 0.0), reverse=True)
+        return ordered[:cap] if cap is not None else ordered
 
     def load_outputs(
         self,
@@ -491,3 +532,5 @@ class JobManager:
                 self.store.write_manifest(run_id, live.manifest)
         finally:
             self.store.cleanup_inputs(run_id)
+            with self._lock:
+                self._jobs.pop(run_id, None)

@@ -515,19 +515,45 @@ def render_job_banner(status_dict, lang):
     )
 
 
+def _summarize_run_files(st):
+    """Short human-readable hint of groups/filenames for a run dropdown label."""
+    meta_label = (st.get("metadata") or {}).get("label")
+    if meta_label:
+        return str(meta_label)
+    names = st.get("file_names") or []
+    if not names:
+        return ""
+    # Extract distinct leading group tokens (e.g. Ctrl-1.lif -> Ctrl) when available
+    groups = []
+    for n in names:
+        stem = Path(n).stem
+        grp = stem.split("-")[0].split("_")[0]
+        if grp and grp not in groups:
+            groups.append(grp)
+    if len(groups) >= 2:
+        shown = ", ".join(groups[:4])
+        return f"{shown}…" if len(groups) > 4 or st.get("n_files", 0) > len(names) else shown
+    first = Path(names[0]).name
+    return f"{first}…" if st.get("n_files", 0) > 1 else first
+
+
 def recent_run_choices(browser_runs, tab_prefix, lang, extra_id=None):
-    """Build dropdown choices for this browser's recent runs in one tab."""
-    ids = list((browser_runs or {}).get(tab_prefix, []))
-    if extra_id and extra_id not in ids:
-        ids.insert(0, extra_id)
+    """Build dropdown choices for all recent server runs in one tab (shared across PCs)."""
+    statuses = JOB_MANAGER.list_recent(tab_prefix=tab_prefix)
+    if extra_id and not any(st["run_id"] == extra_id for st in statuses):
+        extra = JOB_MANAGER.get_status(extra_id)
+        if extra and extra.get("tab") == tab_prefix:
+            statuses.insert(0, extra)
     choices = []
-    for st in JOB_MANAGER.list_statuses(ids, tab_prefix=tab_prefix):
+    for st in statuses:
         rid = st["run_id"]
         state_lbl = t(f"job_state_{st.get('status', 'failed')}", lang)
         when = (st.get("created_iso") or "")[5:16]  # MM-DD HH:MM
         n_files = st.get("n_files", 0)
-        label = f"{when} · {n_files} 檔 · {state_lbl} [{rid}]" if lang == "zh" else \
-            f"{when} · {n_files} file(s) · {state_lbl} [{rid}]"
+        hint = _summarize_run_files(st)
+        hint_part = f" ({hint})" if hint else ""
+        label = f"{when} · {n_files} 檔{hint_part} · {state_lbl} [{rid}]" if lang == "zh" else \
+            f"{when} · {n_files} file(s){hint_part} · {state_lbl} [{rid}]"
         choices.append((label, rid))
     return choices
 
@@ -768,12 +794,15 @@ def build_tab(app, tr, lang, browser_runs, tab):
                     preset_dds.append(preset_controls[0])
                     settings += panel_settings
 
-        # Background job status bar, cancel button, and per-browser recent runs selector
+        # Background job status bar, cancel button, and server-shared recent runs selector
         with gr.Row(equal_height=True):
             job_banner = gr.HTML(value="", visible=False, scale=5)
             cancel_btn = tr(gr.Button, "job_cancel", prop="value", variant="stop", scale=0, min_width=110, visible=False)
-        recent_dd = tr.add(gr.Dropdown, lambda l: {"label": t("job_recent", l)},
-                           choices=[], value=None, visible=False, interactive=True)
+        with gr.Row(equal_height=True):
+            recent_dd = tr.add(gr.Dropdown, lambda l: {"label": t("job_recent", l)},
+                               choices=[], value=None, visible=False, interactive=True, scale=5)
+            refresh_recent_btn = tr(gr.Button, "job_refresh", prop="value", variant="secondary",
+                                    scale=0, min_width=110, visible=False)
         active_run = gr.State(None)
         loaded_run = gr.State(None)
         poll_timer = gr.Timer(value=JOB_CFG.poll_interval_s, active=False)
@@ -797,8 +826,10 @@ def build_tab(app, tr, lang, browser_runs, tab):
         def _render_state(run_id, cur_lang, cur_loaded, cur_browser, force_load=False):
             """Sync banner, cancel button, timer, recent list, and result outputs for one run_id."""
             choices = recent_run_choices(cur_browser, prefix, cur_lang, extra_id=run_id)
+            has_recent = bool(choices)
             dd_update = gr.update(choices=choices, value=run_id if any(v == run_id for _, v in choices) else None,
-                                  visible=bool(choices))
+                                  visible=has_recent)
+            ref_update = gr.update(visible=has_recent)
             no_change = [gr.update()] * len(output_components)
             st = JOB_MANAGER.get_status(run_id)
             if not st:
@@ -807,6 +838,7 @@ def build_tab(app, tr, lang, browser_runs, tab):
                     gr.update(visible=False),
                     gr.Timer(active=False),
                     dd_update,
+                    ref_update,
                     cur_loaded,
                     *no_change,
                 ]
@@ -820,10 +852,10 @@ def build_tab(app, tr, lang, browser_runs, tab):
                 loaded = JOB_MANAGER.load_outputs(run_id, cur_lang, localize_columns)
                 if loaded is not None:
                     return [
-                        banner, cancel_upd, timer_upd, dd_update, run_id,
+                        banner, cancel_upd, timer_upd, dd_update, ref_update, run_id,
                         *[loaded[k] for k in output_keys],
                     ]
-            return [banner, cancel_upd, timer_upd, dd_update, cur_loaded, *no_change]
+            return [banner, cancel_upd, timer_upd, dd_update, ref_update, cur_loaded, *no_change]
 
         def on_submit(cur_lang, cur_profile, cur_browser, *inputs):
             jobs = [(f, cell_type) for (_, cell_type), flist in zip(uploads, inputs) for f in flist or []]
@@ -831,7 +863,7 @@ def build_tab(app, tr, lang, browser_runs, tab):
                 gr.Warning(t("job_no_files", cur_lang))
                 return [
                     cur_browser, gr.update(), gr.update(),
-                    gr.update(), gr.update(), gr.Timer(active=False), gr.update(),
+                    gr.update(), gr.update(), gr.Timer(active=False), gr.update(), gr.update(),
                 ]
             values = iter(inputs[len(uploads):])
             table = next(values) if tab.get("samples") else None
@@ -861,6 +893,7 @@ def build_tab(app, tr, lang, browser_runs, tab):
                 gr.update(visible=True),
                 gr.Timer(active=True),
                 gr.update(choices=choices, value=run_id, visible=bool(choices)),
+                gr.update(visible=bool(choices)),
             ]
 
         def on_poll(run_id, cur_lang, cur_loaded, cur_browser):
@@ -875,6 +908,9 @@ def build_tab(app, tr, lang, browser_runs, tab):
             if not selected_id:
                 return [None, *_render_state(None, cur_lang, cur_loaded, cur_browser, force_load=False)]
             return [selected_id, *_render_state(selected_id, cur_lang, cur_loaded, cur_browser, force_load=True)]
+
+        def on_refresh_recent(run_id, cur_lang, cur_loaded, cur_browser):
+            return _render_state(run_id, cur_lang, cur_loaded, cur_browser, force_load=False)
 
         def on_load(cur_lang, cur_browser, request: gr.Request):
             query_id = request.query_params.get("run") if request else None
@@ -895,12 +931,12 @@ def build_tab(app, tr, lang, browser_runs, tab):
             return _render_state(run_id, cur_lang, cur_loaded, cur_browser, force_load=bool(cur_loaded))
 
         quiet = {"queue": False, "show_progress": "hidden"}
-        poll_outputs = [job_banner, cancel_btn, poll_timer, recent_dd, loaded_run, *output_components]
+        poll_outputs = [job_banner, cancel_btn, poll_timer, recent_dd, refresh_recent_btn, loaded_run, *output_components]
 
         button.click(
             on_submit,
             inputs=[lang, profile, browser_runs, *files, *samples[:1], *preset_dds] + settings,
-            outputs=[browser_runs, active_run, loaded_run, job_banner, cancel_btn, poll_timer, recent_dd],
+            outputs=[browser_runs, active_run, loaded_run, job_banner, cancel_btn, poll_timer, recent_dd, refresh_recent_btn],
             show_progress="hidden",
         )
         poll_timer.tick(
@@ -920,6 +956,12 @@ def build_tab(app, tr, lang, browser_runs, tab):
             inputs=[recent_dd, lang, loaded_run, browser_runs],
             outputs=[active_run, *poll_outputs],
             show_progress="hidden",
+        )
+        refresh_recent_btn.click(
+            on_refresh_recent,
+            inputs=[active_run, lang, loaded_run, browser_runs],
+            outputs=poll_outputs,
+            **quiet,
         )
         app.load(
             on_load,

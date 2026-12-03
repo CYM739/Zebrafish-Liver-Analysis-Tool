@@ -57,7 +57,8 @@ STRINGS = {
 
     # Background jobs & persistence
     "job_cancel": {"en": "Cancel Job", "zh": "取消任務"},
-    "job_recent": {"en": "Recent runs (this browser)", "zh": "最近分析紀錄（此瀏覽器）"},
+    "job_recent": {"en": "Recent runs (shared on this server)", "zh": "最近分析紀錄（此伺服器共享）"},
+    "job_refresh": {"en": "Refresh", "zh": "重新整理"},
     "job_no_files": {"en": "Please upload at least one image before running.", "zh": "請先上傳至少一個影像檔再開始分析。"},
     "job_status_queued": {"en": "Queued (#{pos}) · Safe to leave or reload this tab · ID: {id}",
                           "zh": "排隊中（第 {pos} 位）· 可安全離開或重整分頁 · ID: {id}"},
