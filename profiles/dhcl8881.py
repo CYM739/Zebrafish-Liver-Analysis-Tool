@@ -1,9 +1,8 @@
 """The original author's (dhcl8881) algorithms and models, unchanged: liver/, liver1/ and cell/."""
-import functools
-
 from cell.main import analyze_cells, load_models, summarize_cells
 from liver.main import count_cells
 from liver1.main import detect_boundary
+from model_cache import MODEL_CACHE
 from profiles.base import COUNT_STAINS, HSV, Analysis, ModelUnavailable, result
 from tracker import report
 
@@ -33,13 +32,14 @@ def boundary(img, cfg):
                           ("original", "cap_original", img, {})], warning=r["warning"])
 
 
-@functools.cache
 def _models():
-    report("stage_model_load", slow_ok=120)
-    try:
-        return load_models()
-    except FileNotFoundError as e:
-        raise ModelUnavailable("warn_model_missing") from e
+    def _load():
+        report("stage_model_load", slow_ok=120)
+        try:
+            return load_models()
+        except FileNotFoundError as e:
+            raise ModelUnavailable("warn_model_missing") from e
+    return MODEL_CACHE.get_or_load("dhcl8881:cell", _load)
 
 
 def cell(img, cfg):

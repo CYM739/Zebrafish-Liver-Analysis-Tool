@@ -111,6 +111,7 @@ app:
   cleanup_inputs_after_run: true    # remove staged input copies once a run finishes
   job_poll_interval_s: 1.5          # UI progress polling interval (seconds)
   max_browser_history: 10           # recent runs remembered per tab in browser localStorage
+  model_idle_unload_s: 300          # unload cached GPU models after this many idle seconds (0 = keep loaded)
   hardware_monitor:
     enabled: true                   # show live GPU/CPU/RAM status bar in the UI header
     poll_interval_s: 3.0            # hardware telemetry refresh interval (seconds)

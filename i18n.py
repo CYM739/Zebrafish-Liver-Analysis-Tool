@@ -4,7 +4,8 @@ LANGUAGES = [("中文", "zh"), ("English", "en")]
 
 STRINGS = {
     # Page and tabs
-    "title": {"en": "# Zebrafish Liver Analysis Tool", "zh": "# 斑馬魚肝臟分析工具"},
+    "title": {"en": "# Zebrafish Liver Analysis Tool v2 (Cellpose-SAM)",
+              "zh": "# 斑馬魚肝臟分析工具 v2 (Cellpose-SAM)"},
     "tab_count": {"en": "Neutrophil / Macrophage Count", "zh": "嗜中性球 / 巨噬細胞計數"},
     "tab_boundary": {"en": "Liver Boundary Detection", "zh": "肝臟範圍偵測"},
     "tab_cell": {"en": "Cell N/C Ratio", "zh": "肝細胞核質比"},
@@ -72,6 +73,10 @@ STRINGS = {
     "job_status_failed": {"en": "Failed: {error} · ID: {id}", "zh": "分析失敗：{error} · ID: {id}"},
     "job_status_interrupted": {"en": "Interrupted (server restarted while running) · ID: {id}",
                                "zh": "任務中斷（伺服器在執行期間重新啟動）· ID: {id}"},
+    "job_loading": {"en": "Loading run {id}...",
+                    "zh": "正在載入分析紀錄 {id}..."},
+    "job_submit_failed": {"en": "Could not start the analysis job: {error}",
+                          "zh": "無法啟動分析任務：{error}"},
     "job_state_queued": {"en": "Queued", "zh": "排隊中"},
     "job_state_running": {"en": "Running", "zh": "執行中"},
     "job_state_cancelling": {"en": "Cancelling", "zh": "取消中"},
@@ -301,5 +306,5 @@ def t(key, lang, **kwargs):
 
 
 def localize_columns(df, lang):
-    """Rename a results table's columns for display."""
-    return df.rename(columns=lambda c: t(f"col_{c}", lang))
+    """Rename a results table's columns for display, keeping unknown columns intact."""
+    return df.rename(columns=lambda c: t(f"col_{c}", lang) if f"col_{c}" in STRINGS else c)

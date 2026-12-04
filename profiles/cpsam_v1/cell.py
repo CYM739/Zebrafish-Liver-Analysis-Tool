@@ -3,7 +3,6 @@
 Unlike dhcl8881 (cell/main.py), both areas come from segmented shapes instead of a fitted circle.
 The N/C denominator follows config `nc_denominator` (see profiles.base.nc_ratio).
 """
-import functools
 import logging
 import math
 import statistics
@@ -17,6 +16,7 @@ import torch
 from scipy import ndimage
 
 from annotate import depth_coded, draw_labels, orthogonal
+from model_cache import MODEL_CACHE
 from profiles.base import ModelUnavailable, means, nc_ratio, result
 from profiles.cpsam_v1.qc import (
     CellCandidate,
@@ -38,17 +38,18 @@ _SEGMENT_SHARE = 0.9
 _MEASUREMENTS = ("cell_area_um2", "nuclear_area_um2", "cytoplasmic_area_um2", "nc_ratio")
 
 
-@functools.cache
 def _model(name):
-    from cellpose import models  # heavy import, only when this profile is used
-    if (models.MODEL_DIR / name).exists() or Path(name).exists():
-        report("stage_model_load", slow_ok=120)
-    else:
-        report("stage_model_download", slow_ok=900)
-    try:
-        return models.CellposeModel(gpu=torch.cuda.is_available(), pretrained_model=name)
-    except Exception as e:  # weights are downloaded on first use
-        raise ModelUnavailable("warn_model_download_failed") from e
+    def _load():
+        from cellpose import models  # heavy import, only when this profile is used
+        if (models.MODEL_DIR / name).exists() or Path(name).exists():
+            report("stage_model_load", slow_ok=120)
+        else:
+            report("stage_model_download", slow_ok=900)
+        try:
+            return models.CellposeModel(gpu=torch.cuda.is_available(), pretrained_model=name)
+        except Exception as e:  # weights are downloaded on first use
+            raise ModelUnavailable("warn_model_download_failed") from e
+    return MODEL_CACHE.get_or_load(f"cpsam:{name}", _load)
 
 
 def _channels_only(img, *stains):
@@ -433,7 +434,8 @@ def evaluate_stack(stack, raw_seg: RawSegmentation, cfg) -> EvaluatedStack:
         border = set(np.unique(np.concatenate([layer_cells[0], layer_cells[-1], layer_cells[:, 0], layer_cells[:, -1]])))
         centres = ndimage.center_of_mass(np.ones_like(layer_cells), layer_cells, labels)
         # On confocal stacks >50% of background pixels can be 0 (bg_mad == 0), so keep a positive floor
-        floor_fallback = 0.5 * min_brightness if (qc.qc_brightness and min_brightness > 0) else 1.0
+        # independent of whether the qc_brightness gate is enabled (preserves clean ablation isolation).
+        floor_fallback = 0.5 * min_brightness if min_brightness > 0 else 1.0
         signal_floor = bg_med + max(qc.cyto_bg_sigma * bg_mad, floor_fallback)
         coverages = _cyto_coverage(
             img[..., cell_ch], layer_cells, layer_nuclei, labels, signal_floor, boxes, ring_px=ring_px

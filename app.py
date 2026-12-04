@@ -21,6 +21,7 @@ from config import get_config, merge_overrides, profile_config
 from hardware import HardwareMonitor, HardwareMonitorConfig, temp_level
 from i18n import LANGUAGES, localize_columns, t
 from jobs import ACTIVE_STATUSES, JobCancelled, JobConfig, JobManager, RunStore
+from model_cache import MODEL_CACHE
 from presets import DEFAULT_PRESET, PresetStore
 from profiles import DEFAULT_PROFILE, PROFILES, offered
 from profiles.base import BOOL, COUNT_STAINS, HSV, ModelUnavailable
@@ -35,7 +36,7 @@ HSV_MAX = (179, 255, 255)  # 8-bit OpenCV hue only spans 0-179
 PRESETS = PresetStore()
 JOB_CFG = JobConfig.from_app_config(APP_CFG, base_dir=Path(__file__).resolve().parent)
 RUN_STORE = RunStore(JOB_CFG)
-JOB_MANAGER = JobManager(RUN_STORE)
+JOB_MANAGER = JobManager(RUN_STORE, on_idle=lambda: MODEL_CACHE.unload_all(reason="idle"))
 HW_CFG = HardwareMonitorConfig.from_app_config(APP_CFG)
 HW_MONITOR = HardwareMonitor(HW_CFG)
 log = logging.getLogger(__name__)
@@ -136,6 +137,8 @@ def read_warnings(s):
 
 def render_notes(lang, notes):
     """Render status lines (name=None) and per-image warnings (name set) as Markdown."""
+    if not notes:
+        return ""
     def line(name, key, args):
         text = t(key, lang, **args)
         return f"- **{name}**: {text}" if name else text
@@ -498,13 +501,16 @@ def render_hardware_bar(lang, snapshot=None):
     pills = []
     pill_style = (
         "display:inline-flex;align-items:center;gap:6px;padding:3px 9px;"
-        "border-radius:6px;background:#ffffff;border:1px solid #e2e8f0;color:#1e293b;"
+        "border-radius:6px;background:var(--background-fill-primary,#ffffff);"
+        "border:1px solid var(--border-color-primary,#e2e8f0);"
+        "color:var(--body-text-color,#1e293b);"
     )
+    strong_style = "color:var(--body-text-color,#0f172a);font-weight:600;"
 
     if snap.gpus:
         for g in snap.gpus:
             short_name = g.name.removeprefix("NVIDIA ").strip() or f"GPU {g.index}"
-            parts = [f"<b>{html_lib.escape(short_name)}</b>"]
+            parts = [f'<span style="{strong_style}">{html_lib.escape(short_name)}</span>']
             t_badge = _temp_badge(g.temp_c, HW_CFG.gpu_temp_warn_c, HW_CFG.gpu_temp_hot_c, lang)
             if t_badge:
                 parts.append(t_badge)
@@ -517,25 +523,30 @@ def render_hardware_bar(lang, snapshot=None):
                 parts.append(pwr)
             pills.append(f'<span style="{pill_style}">{" · ".join(parts)}</span>')
     else:
-        pills.append(f'<span style="{pill_style}color:#64748b;">{html_lib.escape(t("hw_no_gpu", lang))}</span>')
+        pills.append(
+            f'<span style="{pill_style}color:var(--body-text-color-subdued,#64748b);">'
+            f'{html_lib.escape(t("hw_no_gpu", lang))}</span>'
+        )
 
     if snap.cpu is not None:
-        cpu_parts = [f"<b>CPU</b> {snap.cpu.util_pct:.0f}%"]
+        cpu_parts = [f'<span style="{strong_style}">CPU</span> {snap.cpu.util_pct:.0f}%']
         ct_badge = _temp_badge(snap.cpu.temp_c, HW_CFG.cpu_temp_warn_c, HW_CFG.cpu_temp_hot_c, lang)
         if ct_badge:
             cpu_parts.append(ct_badge)
         pills.append(f'<span style="{pill_style}">{" · ".join(cpu_parts)}</span>')
         pills.append(
-            f'<span style="{pill_style}"><b>RAM</b> {snap.cpu.ram_used_gb:.1f}/{snap.cpu.ram_total_gb:.0f} GB '
+            f'<span style="{pill_style}"><span style="{strong_style}">RAM</span> '
+            f'{snap.cpu.ram_used_gb:.1f}/{snap.cpu.ram_total_gb:.0f} GB '
             f'({snap.cpu.ram_pct:.0f}%)</span>'
         )
 
     label = html_lib.escape(t("hw_monitor_title", lang))
     return (
         f'<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 10px;'
-        f'background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:12.5px;'
-        f'line-height:1.4;color:#475569;margin-bottom:4px;">'
-        f'<span style="font-weight:600;color:#334155;">{label}</span>'
+        f'background:var(--background-fill-secondary,#f8fafc);'
+        f'border:1px solid var(--border-color-primary,#e2e8f0);border-radius:8px;font-size:12.5px;'
+        f'line-height:1.4;color:var(--body-text-color-subdued,#475569);margin-bottom:4px;">'
+        f'<span style="{strong_style}">{label}</span>'
         f'{"".join(pills)}</div>'
     )
 
@@ -587,6 +598,19 @@ def render_job_banner(status_dict, lang):
         f'<div style="border:1px solid {accent}33;border-left:4px solid {accent};background:{bg};'
         f'border-radius:8px;padding:10px 14px;font-size:13.5px;color:#0f172a;">'
         f'<div style="font-weight:600;">{html_lib.escape(headline)}</div>{sub}{bar}</div>'
+    )
+
+
+def render_loading_banner(run_id, lang):
+    """Render an immediate loading indicator banner while fetching a saved run over slow networks."""
+    headline = t("job_loading", lang, id=run_id)
+    return (
+        '<div style="border:1px solid #2563eb33;border-left:4px solid #2563eb;background:#eff6ff;'
+        'border-radius:8px;padding:10px 14px;font-size:13.5px;color:#0f172a;">'
+        f'<div style="font-weight:600;">⏳ {html_lib.escape(headline)}</div>'
+        '<div style="height:6px;background:#dbeafe;border-radius:999px;overflow:hidden;margin-top:8px;">'
+        '<div class="nhri-loading-bar" style="width:40%;height:100%;background:#2563eb;border-radius:999px;"></div>'
+        '</div></div>'
     )
 
 
@@ -652,6 +676,11 @@ def record_browser_run(browser_runs, tab_prefix, run_id):
 CSS = """
 .fit-gallery .grid-container { height: 100%; grid-template-rows: none !important; grid-auto-rows: 100% !important; }
 .fit-gallery .thumbnail-item { aspect-ratio: auto !important; }
+@keyframes nhri-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
+}
+.nhri-loading-bar { animation: nhri-indeterminate 1.2s ease-in-out infinite; }
 @media (max-width: 640px) {
   .stack-on-phone .grid-container { height: auto; grid-template-columns: 1fr !important; grid-auto-rows: auto !important; }
   .stack-on-phone .thumbnail-item { aspect-ratio: 1 !important; }
@@ -749,7 +778,7 @@ def build_settings(tr, spec, defaults):
 
 
 def describe(lang, profile):
-    return t(f"profile_desc_{profile}", lang)
+    return t(f"profile_desc_{profile or DEFAULT_PROFILE}", lang)
 
 
 def preset_choices(scope, lang):
@@ -903,8 +932,8 @@ def build_tab(app, tr, lang, browser_runs, tab):
             choices = recent_run_choices(cur_browser, prefix, cur_lang, extra_id=run_id)
             has_recent = bool(choices)
             dd_update = gr.update(choices=choices, value=run_id if any(v == run_id for _, v in choices) else None,
-                                  visible=has_recent)
-            ref_update = gr.update(visible=has_recent)
+                                  visible=has_recent, interactive=True)
+            ref_update = gr.update(visible=has_recent, interactive=True)
             no_change = [gr.update()] * len(output_components)
             st = JOB_MANAGER.get_status(run_id)
             if not st:
@@ -956,7 +985,15 @@ def build_tab(app, tr, lang, browser_runs, tab):
                     run_dir, staged_jobs, is_cancelled, on_progress,
                 )
 
-            run_id = JOB_MANAGER.submit(prefix, cur_profile, jobs, worker, metadata={"preset": preset_name})
+            try:
+                run_id = JOB_MANAGER.submit(prefix, cur_profile, jobs, worker, metadata={"preset": preset_name})
+            except OSError as exc:
+                log.exception("Failed to submit job for tab=%s", prefix)
+                gr.Warning(t("job_submit_failed", cur_lang, error=str(exc)))
+                return [
+                    cur_browser, gr.update(), gr.update(),
+                    gr.update(), gr.update(), gr.Timer(active=False), gr.update(), gr.update(),
+                ]
             new_browser = record_browser_run(cur_browser, prefix, run_id)
             st = JOB_MANAGER.get_status(run_id)
             choices = recent_run_choices(new_browser, prefix, cur_lang, extra_id=run_id)
@@ -967,8 +1004,8 @@ def build_tab(app, tr, lang, browser_runs, tab):
                 gr.update(value=render_job_banner(st, cur_lang), visible=True),
                 gr.update(visible=True),
                 gr.Timer(active=True),
-                gr.update(choices=choices, value=run_id, visible=bool(choices)),
-                gr.update(visible=bool(choices)),
+                gr.update(choices=choices, value=run_id, visible=bool(choices), interactive=True),
+                gr.update(visible=bool(choices), interactive=True),
             ]
 
         def on_poll(run_id, cur_lang, cur_loaded, cur_browser):
@@ -979,10 +1016,24 @@ def build_tab(app, tr, lang, browser_runs, tab):
                 JOB_MANAGER.cancel(run_id)
             return _render_state(run_id, cur_lang, cur_loaded, cur_browser, force_load=False)
 
+        def _loading_frame(target_id, cur_lang, cur_loaded):
+            return [
+                target_id,
+                gr.update(value=render_loading_banner(target_id, cur_lang), visible=True),
+                gr.update(visible=False),
+                gr.Timer(active=False),
+                gr.update(interactive=False),
+                gr.update(interactive=False),
+                cur_loaded,
+                *([gr.update()] * len(output_components)),
+            ]
+
         def on_select_recent(selected_id, cur_lang, cur_loaded, cur_browser):
             if not selected_id:
-                return [None, *_render_state(None, cur_lang, cur_loaded, cur_browser, force_load=False)]
-            return [selected_id, *_render_state(selected_id, cur_lang, cur_loaded, cur_browser, force_load=True)]
+                yield [None, *_render_state(None, cur_lang, cur_loaded, cur_browser, force_load=False)]
+                return
+            yield _loading_frame(selected_id, cur_lang, cur_loaded)
+            yield [selected_id, *_render_state(selected_id, cur_lang, cur_loaded, cur_browser, force_load=True)]
 
         def on_refresh_recent(run_id, cur_lang, cur_loaded, cur_browser):
             return _render_state(run_id, cur_lang, cur_loaded, cur_browser, force_load=False)
@@ -999,11 +1050,12 @@ def build_tab(app, tr, lang, browser_runs, tab):
                 if valid:
                     target_id = valid[0]["run_id"]
             if target_id is None:
-                return [None, *_render_state(None, cur_lang, None, cur_browser, force_load=False)]
-            return [target_id, *_render_state(target_id, cur_lang, None, cur_browser, force_load=True)]
-
-        def on_lang_refresh(cur_lang, run_id, cur_loaded, cur_browser):
-            return _render_state(run_id, cur_lang, cur_loaded, cur_browser, force_load=bool(cur_loaded))
+                yield [None, *_render_state(None, cur_lang, None, cur_browser, force_load=False)]
+                return
+            st = JOB_MANAGER.get_status(target_id)
+            if st and st.get("status") == "done":
+                yield _loading_frame(target_id, cur_lang, None)
+            yield [target_id, *_render_state(target_id, cur_lang, None, cur_browser, force_load=True)]
 
         quiet = {"queue": False, "show_progress": "hidden"}
         poll_outputs = [job_banner, cancel_btn, poll_timer, recent_dd, refresh_recent_btn, loaded_run, *output_components]
@@ -1045,22 +1097,56 @@ def build_tab(app, tr, lang, browser_runs, tab):
             show_progress="hidden",
         )
 
-        lang.change(render_notes, inputs=[lang, status[1]], outputs=[status[0]])
-        lang.change(describe, inputs=[lang, profile], outputs=[description])
-        lang.change(on_lang_refresh, inputs=[lang, active_run, loaded_run, browser_runs],
-                    outputs=poll_outputs, show_progress="hidden")
-        if samples:  # headers follow the language; the run reads the columns by position (SAMPLE_COLUMNS)
-            lang.change(lambda lang, df, notes: (df.set_axis(sample_headers(lang), axis=1), render_notes(lang, notes)),
-                        inputs=[lang, samples[0], samples[2]], outputs=samples[:2])
-        profile.change(describe, inputs=[lang, profile], outputs=[description])
+        profile.change(describe, inputs=[lang, profile], outputs=[description], **quiet)
         profile.change(lambda selected: [gr.update(visible=name == selected) for name in panels],
-                       inputs=[profile], outputs=list(panels.values()))
+                       inputs=[profile], outputs=list(panels.values()), **quiet)
+
+        # Return language-refresh hook so build_app() can fire ONE consolidated lang.change event.
+        tab_lang_inputs = [status[1], profile, active_run, loaded_run, browser_runs]
+        tab_lang_outputs = [status[0], description, *poll_outputs]
+        if samples:
+            tab_lang_inputs += [samples[0], samples[2]]
+            tab_lang_outputs += [samples[0], samples[1]]
+
+        def on_tab_lang(cur_lang, *vals):
+            st_notes, cur_prof, run_id, cur_loaded, cur_browser = vals[:5]
+            updates = [
+                render_notes(cur_lang, st_notes),
+                describe(cur_lang, cur_prof),
+                *_render_state(run_id, cur_lang, cur_loaded, cur_browser, force_load=bool(cur_loaded)),
+            ]
+            if samples:
+                df, sample_notes = vals[5], vals[6]
+                if isinstance(df, pd.DataFrame) and len(df.columns) == len(SAMPLE_COLUMNS):
+                    df_upd = df.set_axis(sample_headers(cur_lang), axis=1)
+                else:
+                    df_upd = gr.update()
+                updates += [df_upd, render_notes(cur_lang, sample_notes)]
+            return updates
+
+        return tab_lang_inputs, tab_lang_outputs, on_tab_lang
+
+
+def _merge_component_update(base, extra):
+    """Combine two updates targeting the same Gradio component in a single event handler."""
+    def _is_noop(u):
+        return isinstance(u, dict) and u.get("__type__") == "update" and len(u) == 1
+
+    if _is_noop(extra):
+        return base
+    if _is_noop(base):
+        return extra
+    if isinstance(base, dict) and base.get("__type__") == "update":
+        if isinstance(extra, dict) and extra.get("__type__") == "update":
+            return {**base, **extra}
+        return {**base, "value": extra}
+    return extra
 
 
 def build_app():
     default_lang = APP_CFG["default_language"]
     tr = Translatable(default_lang)
-    with gr.Blocks(title="Zebrafish Liver Analysis Tool", delete_cache=(RETENTION_S, RETENTION_S),
+    with gr.Blocks(title="Zebrafish Liver Analysis Tool v2 (Cellpose-SAM)", delete_cache=(RETENTION_S, RETENTION_S),
                    analytics_enabled=False) as app:  # no usage reports to Gradio / Hugging Face
         browser_runs = gr.BrowserState(
             default_value={},
@@ -1071,16 +1157,55 @@ def build_app():
             with gr.Column(scale=1, min_width=320):  # wraps the language toggle below the title on phones
                 tr(gr.Markdown, "title", prop="value")
             lang = gr.Radio(LANGUAGES, value=default_lang, show_label=False, container=False, scale=0, min_width=200)
+        hw_bar = None
         if HW_CFG.enabled:
             hw_bar = gr.HTML(value=render_hardware_bar(default_lang))
             hw_timer = gr.Timer(value=HW_CFG.poll_interval_s, active=True)
             hw_timer.tick(render_hardware_bar, inputs=[lang], outputs=[hw_bar],
                           queue=False, show_progress="hidden")
-            lang.change(render_hardware_bar, inputs=[lang], outputs=[hw_bar],
-                        queue=False, show_progress="hidden")
-        for tab in TABS:
-            build_tab(app, tr, lang, browser_runs, tab)
-        lang.change(tr.relabel, inputs=[lang], outputs=tr.components)
+        tab_hooks = [build_tab(app, tr, lang, browser_runs, tab) for tab in TABS]
+
+        # Consolidate every language-dependent update into ONE non-queued request to avoid
+        # saturating browser HTTP/1.1 connection pools when toggling Chinese / English.
+        all_lang_inputs = [lang]
+        all_lang_outputs = []
+        out_index = {}
+
+        def _register_out(comp):
+            cid = id(comp)
+            if cid not in out_index:
+                out_index[cid] = len(all_lang_outputs)
+                all_lang_outputs.append(comp)
+            return out_index[cid]
+
+        hw_idx = _register_out(hw_bar) if hw_bar is not None else None
+        tr_indices = [_register_out(c) for c in tr.components]
+        hook_slices = []
+        for h_in, h_out, h_fn in tab_hooks:
+            start = len(all_lang_inputs)
+            all_lang_inputs.extend(h_in)
+            end = len(all_lang_inputs)
+            hook_slices.append((start, end, [_register_out(c) for c in h_out], h_fn))
+
+        def on_lang_change(*args):
+            cur_lang = args[0]
+            out = [gr.update()] * len(all_lang_outputs)
+            if hw_idx is not None:
+                out[hw_idx] = render_hardware_bar(cur_lang)
+            for idx, upd in zip(tr_indices, tr.relabel(cur_lang)):
+                out[idx] = _merge_component_update(out[idx], upd)
+            for start, end, idxs, fn in hook_slices:
+                for idx, upd in zip(idxs, fn(cur_lang, *args[start:end])):
+                    out[idx] = _merge_component_update(out[idx], upd)
+            return out
+
+        lang.change(
+            on_lang_change,
+            inputs=all_lang_inputs,
+            outputs=all_lang_outputs,
+            queue=False,
+            show_progress="hidden",
+        )
     return app
 
 

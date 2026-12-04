@@ -46,6 +46,7 @@ class JobConfig:
     cleanup_inputs_after_run: bool = True
     poll_interval_s: float = 1.5
     max_browser_history: int = 10
+    model_idle_unload_s: float = 300.0
 
     def __post_init__(self) -> None:
         if self.retention_hours <= 0:
@@ -56,6 +57,8 @@ class JobConfig:
             raise ValueError(f"poll_interval_s must be >= 0.2, got {self.poll_interval_s}")
         if self.max_browser_history < 1:
             raise ValueError(f"max_browser_history must be >= 1, got {self.max_browser_history}")
+        if self.model_idle_unload_s < 0:
+            raise ValueError(f"model_idle_unload_s must be >= 0, got {self.model_idle_unload_s}")
 
     @classmethod
     def from_app_config(cls, app_cfg: dict[str, Any], base_dir: Path | None = None) -> JobConfig:
@@ -76,6 +79,7 @@ class JobConfig:
             cleanup_inputs_after_run=bool(app_cfg.get("cleanup_inputs_after_run", True)),
             poll_interval_s=float(app_cfg.get("job_poll_interval_s", 1.5)),
             max_browser_history=int(app_cfg.get("max_browser_history", 10)),
+            model_idle_unload_s=float(app_cfg.get("model_idle_unload_s", 300.0)),
         )
 
 
@@ -147,33 +151,37 @@ class RunStore:
 
         staged: list[tuple[str, str | None]] = []
         file_names: list[str] = []
-        for src_path, cell_type in input_jobs:
-            src = Path(src_path)
-            if not src.exists():
-                raise FileNotFoundError(f"Uploaded file no longer exists: {src}")
-            dst = _stage_file(src, inputs_dir)
-            staged.append((str(dst), cell_type))
-            file_names.append(src.name)
+        try:
+            for src_path, cell_type in input_jobs:
+                src = Path(src_path)
+                if not src.exists():
+                    raise FileNotFoundError(f"Uploaded file no longer exists: {src}")
+                dst = _stage_file(src, inputs_dir)
+                staged.append((str(dst), cell_type))
+                file_names.append(src.name)
 
-        now = time.time()
-        manifest: dict[str, Any] = {
-            "run_id": run_id,
-            "tab": tab_prefix,
-            "profile": profile,
-            "status": "queued",
-            "created_at": now,
-            "created_iso": datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S"),
-            "updated_at": now,
-            "finished_at": None,
-            "n_files": len(staged),
-            "file_names": file_names[:10],
-            "fraction": 0.0,
-            "message": "",
-            "error": None,
-            "metadata": metadata or {},
-            "outputs": None,
-        }
-        self.write_manifest(run_id, manifest)
+            now = time.time()
+            manifest: dict[str, Any] = {
+                "run_id": run_id,
+                "tab": tab_prefix,
+                "profile": profile,
+                "status": "queued",
+                "created_at": now,
+                "created_iso": datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S"),
+                "updated_at": now,
+                "finished_at": None,
+                "n_files": len(staged),
+                "file_names": file_names[:10],
+                "fraction": 0.0,
+                "message": "",
+                "error": None,
+                "metadata": metadata or {},
+                "outputs": None,
+            }
+            self.write_manifest(run_id, manifest)
+        except Exception:
+            shutil.rmtree(rdir, ignore_errors=True)
+            raise
         return run_id, rdir, staged
 
     def write_manifest(self, run_id: str, manifest: dict[str, Any]) -> None:
@@ -286,14 +294,21 @@ class _LiveJob:
 class JobManager:
     """Single-worker FIFO background executor backed by RunStore."""
 
-    def __init__(self, store: RunStore, flush_interval_s: float = 2.0):
+    def __init__(
+        self,
+        store: RunStore,
+        flush_interval_s: float = 2.0,
+        on_idle: Callable[[], Any] | None = None,
+    ):
         self.store = store
         self._flush_interval_s = flush_interval_s
+        self._on_idle = on_idle
         self._lock = threading.RLock()
         self._jobs: dict[str, _LiveJob] = {}
         self._pending_order: list[str] = []
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._shutdown = threading.Event()
+        self._needs_idle_cleanup = False
 
         self.store.recover_interrupted()
         self.store.prune()
@@ -457,14 +472,26 @@ class JobManager:
             }
 
     def _run_loop(self) -> None:
+        idle_s = self.store.cfg.model_idle_unload_s
         while not self._shutdown.is_set():
-            run_id = self._queue.get()
+            timeout = idle_s if (self._needs_idle_cleanup and idle_s > 0 and self._on_idle is not None) else None
+            try:
+                run_id = self._queue.get(timeout=timeout)
+            except queue.Empty:
+                self._needs_idle_cleanup = False
+                if self._on_idle is not None:
+                    try:
+                        self._on_idle()
+                    except Exception:
+                        log.exception("Idle cleanup callback failed")
+                continue
             if run_id is None:
                 self._queue.task_done()
                 break
             try:
                 self._execute(run_id)
             finally:
+                self._needs_idle_cleanup = True
                 self._queue.task_done()
                 self.store.prune(self._active_ids())
 
