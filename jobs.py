@@ -192,7 +192,24 @@ class RunStore:
         with self._io_lock:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path.write_text(payload, encoding="utf-8")
-            os.replace(tmp_path, path)
+            # On Windows, os.replace fails with WinError 5 while another process
+            # (antivirus, search indexer, cloud sync) briefly holds manifest.json open.
+            # Retry with backoff, then fall back to a direct (non-atomic) write.
+            delay = 0.02
+            for _ in range(8):
+                try:
+                    os.replace(tmp_path, path)
+                    return
+                except PermissionError:
+                    time.sleep(delay)
+                    delay = min(delay * 2, 0.5)
+            try:
+                path.write_text(payload, encoding="utf-8")
+            finally:
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
 
     def read_manifest(self, run_id: str | None) -> dict[str, Any] | None:
         if not _valid_run_id(run_id):
@@ -201,7 +218,11 @@ class RunStore:
         if not path.exists():
             return None
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            # Hold the IO lock so a reader never has manifest.json open while
+            # write_manifest is replacing it (that open handle blocks os.replace on Windows).
+            with self._io_lock:
+                text = path.read_text(encoding="utf-8")
+            return json.loads(text)
         except (OSError, json.JSONDecodeError) as e:
             log.warning("Failed to read manifest for %s: %s", run_id, e)
             return None
@@ -524,7 +545,11 @@ class JobManager:
                 live.manifest["updated_at"] = now
                 if now - live.last_flush >= self._flush_interval_s:
                     live.last_flush = now
-                    self.store.write_manifest(run_id, live.manifest)
+                    try:
+                        self.store.write_manifest(run_id, live.manifest)
+                    except OSError as e:
+                        # A progress snapshot is best-effort; never let it kill the job.
+                        log.warning("Progress manifest write failed for %s: %s", run_id, e)
 
         try:
             outputs = live.worker_fn(live.run_dir, live.staged_files, is_cancelled, on_progress)
@@ -556,7 +581,10 @@ class JobManager:
                 live.manifest["error"] = f"{type(exc).__name__}: {exc}"
                 live.manifest["updated_at"] = now
                 live.manifest["finished_at"] = now
-                self.store.write_manifest(run_id, live.manifest)
+                try:
+                    self.store.write_manifest(run_id, live.manifest)
+                except OSError as e:
+                    log.error("Could not persist failed manifest for %s: %s", run_id, e)
         finally:
             self.store.cleanup_inputs(run_id)
             with self._lock:
