@@ -14,6 +14,8 @@ STRINGS = {
     "btn_boundary": {"en": "Detect Boundary", "zh": "偵測範圍"},
     "btn_cell": {"en": "Analyze Cells", "zh": "分析細胞"},
     "btn_combined": {"en": "Run Combined Analysis", "zh": "執行綜合分析"},
+    "tab_he": {"en": "H&E Cell Classification", "zh": "H&E 細胞分類"},
+    "btn_he": {"en": "Classify Cells", "zh": "分類細胞"},
 
     # Analysis profiles
     "profile": {"en": "Analysis method", "zh": "分析方法"},
@@ -31,6 +33,19 @@ STRINGS = {
     "profile_desc_cpsam-v1": {
         "en": "Source: [Cellpose-SAM](https://github.com/MouseLand/cellpose)",
         "zh": "來源：[Cellpose-SAM](https://github.com/MouseLand/cellpose)"},
+    "profile_he-qupath": {"en": "QuPath watershed (paper)", "zh": "QuPath 分水嶺（論文方法）"},
+    "profile_he-cpsam": {"en": "Cellpose-SAM", "zh": "Cellpose-SAM"},
+    "profile_desc_he-qupath": {
+        "en": "QuPath 0.5.0 cell detection and random forest classifier as in Lombardi et al., "
+              "[J Hepatol 2026](https://doi.org/10.1016/j.jhep.2026.05.018), reimplemented in Python. "
+              "Classes: epithelial/tumour, TIL, stroma/other. Set µm per pixel in Advanced Settings.",
+        "zh": "Lombardi 等人 [J Hepatol 2026](https://doi.org/10.1016/j.jhep.2026.05.018) 使用的 QuPath 0.5.0 "
+              "細胞偵測與隨機森林分類器，以 Python 重新實作。類別：上皮／腫瘤、TIL、基質／其他。"
+              "請在進階設定填入每像素微米數。"},
+    "profile_desc_he-cpsam": {
+        "en": "Nuclei from Cellpose-SAM; cells, features and classifier as in the QuPath method, "
+              "so the two differ only in nucleus detection.",
+        "zh": "細胞核改由 Cellpose-SAM 偵測；細胞、特徵與分類器和 QuPath 方法相同，兩者只差在細胞核偵測。"},
 
     # Shared components
     "upload": {"en": "Upload Images", "zh": "上傳影像"},
@@ -107,6 +122,11 @@ STRINGS = {
     "confidence_threshold": {"en": "Cell detection threshold", "zh": "細胞判定門檻"},
     "segmentation_threshold": {"en": "Cytoplasm segmentation threshold", "zh": "細胞質分割門檻"},
     "um_conversion": {"en": "Microns per pixel (µm/px)", "zh": "每像素微米數 (µm/px)"},
+    "he_threshold": {"en": "Nucleus threshold (Hematoxylin OD)", "zh": "細胞核門檻（蘇木精 OD）"},
+    "he_min_area": {"en": "Minimum nucleus area (µm²)", "zh": "最小細胞核面積 (µm²)"},
+    "he_max_area": {"en": "Maximum nucleus area (µm²)", "zh": "最大細胞核面積 (µm²)"},
+    "he_cell_expansion": {"en": "Cell expansion around nucleus (µm)", "zh": "細胞核向外擴張成細胞 (µm)"},
+    "he_tissue_od": {"en": "Tissue threshold (optical density)", "zh": "組織門檻（光密度）"},
     "hough_param1": {"en": "Nucleus edge sensitivity", "zh": "細胞核邊緣門檻"},
     "hough_param2": {"en": "Nucleus roundness", "zh": "細胞核圓度要求"},
     "hough_min_radius": {"en": "Minimum nucleus radius (px)", "zh": "最小細胞核半徑（像素）"},
@@ -129,6 +149,10 @@ STRINGS = {
     "cap_neutrophils_flagged": {"en": "Neutrophils ({n}, {flagged} flagged) · {name}", "zh": "嗜中性球（{n}，{flagged} 個待檢查）· {name}"},
     "cap_boundary": {"en": "Liver boundary · {name}", "zh": "肝臟範圍 · {name}"},
     "cap_original": {"en": "Original · {name}", "zh": "原圖 · {name}"},
+    "cap_he_classes": {"en": "Classified cells ({n}, {til} TIL) · red epithelial/tumour, green TIL, blue stroma · {name}",
+                       "zh": "細胞分類（{n} 個，TIL {til} 個）· 紅：上皮／腫瘤、綠：TIL、藍：基質 · {name}"},
+    "cap_he_nuclei": {"en": "Detected nuclei ({n}), not classified · {name}",
+                      "zh": "偵測到的細胞核（{n} 個），未分類 · {name}"},
     "cap_segmentation": {"en": "Cytoplasm segmentation ({n} cells) · {name}", "zh": "細胞質分割（{n} 個細胞）· {name}"},
     "cap_cells_nuclei": {"en": "Cells and nuclei ({n} cells) · {name}", "zh": "細胞與細胞核分割（{n} 個細胞）· {name}"},
     "cap_all_nuclei": {"en": "All detected nuclei ({n}) · {name}", "zh": "所有偵測到的細胞核（{n}）· {name}"},
@@ -173,6 +197,13 @@ STRINGS = {
     "warn_model_download_failed": {
         "en": "The Cellpose-SAM model could not be downloaded. Check the internet connection, or ask the administrator to install it.",
         "zh": "無法下載 Cellpose-SAM 模型。請確認網路連線，或聯絡管理員安裝。"},
+    "warn_he_no_classifier": {
+        "en": "No cell classifier found in the models folder, so cells were detected but not classified. "
+              "Train one with scripts/he/train_classifier.py.",
+        "zh": "models 資料夾裡沒有細胞分類器，只偵測了細胞、沒有分類。請用 scripts/he/train_classifier.py 訓練。"},
+    "warn_he_classifier_mismatch": {
+        "en": "The cell classifier was trained with different features; retrain it with scripts/he/train_classifier.py.",
+        "zh": "細胞分類器的特徵和目前程式不符，請用 scripts/he/train_classifier.py 重新訓練。"},
     # Progress bar and page notices
     "progress_file": {"en": "File {i}/{n}: {name}",
         "zh": "檔案 {i}/{n}：{name}"},
@@ -208,6 +239,14 @@ STRINGS = {
         "zh": "細胞計數中"},
     "stage_run_boundary": {"en": "detecting liver boundary",
         "zh": "偵測肝臟範圍中"},
+    "stage_run_he": {"en": "starting H&E analysis",
+        "zh": "開始 H&E 分析"},
+    "stage_he_detect": {"en": "detecting nuclei",
+        "zh": "偵測細胞核中"},
+    "stage_he_features": {"en": "measuring cells",
+        "zh": "測量細胞特徵中"},
+    "stage_he_classify": {"en": "classifying cells",
+        "zh": "分類細胞中"},
     "stage_segment_cells": {"en": "layer {z}/{n}: segmenting cells",
         "zh": "第 {z}/{n} 層：分割細胞"},
     "stage_segment_nuclei": {"en": "layer {z}/{n}: segmenting nuclei",
@@ -278,6 +317,16 @@ STRINGS = {
     "col_cytoplasmic_area_um2": {"en": "Cytoplasmic area (µm²)", "zh": "細胞質面積 (µm²)"},
     "col_nc_ratio": {"en": "N/C ratio", "zh": "核質比"},
     "col_cell_area_um2": {"en": "Cell area (µm²)", "zh": "細胞面積 (µm²)"},
+    "col_cell_class": {"en": "Class", "zh": "類別"},
+    "col_class_probability": {"en": "Class probability", "zh": "類別機率"},
+    "col_nucleus_h_od": {"en": "Nucleus hematoxylin OD", "zh": "細胞核蘇木精 OD"},
+    "col_n_cells": {"en": "Cells", "zh": "細胞數"},
+    "col_tissue_area_mm2": {"en": "Tissue area (mm²)", "zh": "組織面積 (mm²)"},
+    "col_n_epithelial_tumour": {"en": "Epithelial/tumour cells", "zh": "上皮／腫瘤細胞數"},
+    "col_n_TIL": {"en": "TILs", "zh": "TIL 數"},
+    "col_n_stroma_other": {"en": "Stroma/other cells", "zh": "基質／其他細胞數"},
+    "col_til_per_mm2": {"en": "TILs per mm² tissue", "zh": "每 mm² 組織 TIL 數"},
+    "col_til_percent": {"en": "TIL % of cells", "zh": "TIL 佔細胞 %"},
     "col_possibly_merged": {"en": "Possibly merged", "zh": "可能黏連"},
     "col_classifier_score": {"en": "Detection score", "zh": "判定分數"},
     "col_crop_image": {"en": "Cell image", "zh": "單一細胞圖"},

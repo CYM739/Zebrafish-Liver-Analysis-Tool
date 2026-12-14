@@ -24,7 +24,7 @@ from i18n import localize_columns, t
 from jobs import JobCancelled
 from presets import DEFAULT_PRESET
 from profiles import PROFILES
-from profiles.base import COUNT_STAINS, ModelUnavailable
+from profiles.base import COUNT_STAINS, MODEL_ANALYSES, ModelUnavailable
 from stack import load
 from superplot import larva_table, superplot
 from torch_runtime import device_name, is_cuda_oom, release_cuda_cache
@@ -249,7 +249,8 @@ def execute_tab_run(tab, names, lang, profile, samples, cfgs, preset, run_dir, j
         return e - s + 1
 
     units = sum(selected_layers(row) for row in samples.values() if row["analyse"]) or max(len(jobs), 1)
-    with _make_bg_tracker(on_progress, lang, units, uses_model="cell" in tab["analyses"]) as tracker:
+    uses_model = bool(MODEL_ANALYSES & set(tab["analyses"]))
+    with _make_bg_tracker(on_progress, lang, units, uses_model=uses_model) as tracker:
         for file_number, (f, cell_type) in enumerate(jobs, 1):
             if is_cancelled():
                 raise JobCancelled()

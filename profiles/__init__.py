@@ -1,7 +1,7 @@
 from config import get_config
-from profiles import cpsam_v1, cpsam_v1_main, dhcl8881
+from profiles import cpsam_v1, cpsam_v1_main, dhcl8881, he_cpsam, he_qupath
 
-PROFILES = {p.NAME: p for p in (dhcl8881, cpsam_v1, cpsam_v1_main)}
+PROFILES = {p.NAME: p for p in (dhcl8881, cpsam_v1, cpsam_v1_main, he_qupath, he_cpsam)}
 DEFAULT_PROFILE = get_config()["default_profile"]
 
 

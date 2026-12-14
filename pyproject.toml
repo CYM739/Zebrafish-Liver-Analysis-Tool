@@ -19,6 +19,8 @@ dependencies = [
     "matplotlib==3.10.9", # SuperPlots
     "psutil>=7.2.2",
     "nvidia-ml-py>=13.615.71",
+    "scikit-image==0.25.2", # H&E analysis (profiles/he)
+    "scikit-learn==1.7.2", # H&E cell classifier
 ]
 
 [[tool.uv.index]]

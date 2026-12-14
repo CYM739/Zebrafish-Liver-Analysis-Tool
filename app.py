@@ -23,6 +23,7 @@ from model_cache import MODEL_CACHE  # noqa: E402
 from model_worker import ModelWorker  # noqa: E402
 from presets import DEFAULT_PRESET, PresetStore  # noqa: E402
 from profiles import DEFAULT_PROFILE, PROFILES, offered  # noqa: E402
+from profiles.base import MODEL_ANALYSES  # noqa: E402
 from profiles.base import BOOL, HSV  # noqa: E402
 from stack import PLAIN_TYPES, STACK_TYPES  # noqa: E402
 from tracker import Tracker, report  # noqa: E402
@@ -190,12 +191,14 @@ TABS = [
      "outputs": ["warnings", "gallery", "crops", "summary", "details", "csv", "zip"]},
     {"label": "tab_combined", "button": "btn_combined", "analyses": ["boundary", "count"], "prefix": "combined",
      "columns": 3, "outputs": ["warnings", "gallery", "summary", "details", "csv", "zip"]},
+    {"label": "tab_he", "button": "btn_he", "analyses": ["he"], "prefix": "he", "columns": 2,
+     "outputs": ["warnings", "gallery", "summary", "details", "csv", "zip"]},
 ]
 
 
 def uses_model(tab):
-    """Whether one of the tab's analyses runs a neural network (both profiles' cell analysis do)."""
-    return "cell" in tab["analyses"]
+    """Whether one of the tab's analyses may run a neural network (see profiles.base.MODEL_ANALYSES)."""
+    return bool(MODEL_ANALYSES & set(tab["analyses"]))
 
 
 def tab_job(tab, names, lang, profile, samples, cfgs, preset):
@@ -584,6 +587,7 @@ def wire_preset_bar(controls, lang, scope, analyses, profile_name, panel_setting
 
 def build_tab(app, tr, lang, browser_runs, tab):
     names = offered(tab["analyses"])
+    default = names[0]  # DEFAULT_PROFILE where it offers the tab's analyses (offered() lists it first)
     uploads = tab.get("uploads", UPLOAD_ANY)
     prefix = tab["prefix"]
     output_keys = tab["outputs"]
@@ -592,9 +596,9 @@ def build_tab(app, tr, lang, browser_runs, tab):
         with gr.Row(visible=len(names) > 1):  # method selector only where there is a choice
             profile = tr.add(gr.Dropdown, lambda lang: {"label": t("profile", lang),
                                                         "choices": [(t(f"profile_{n}", lang), n) for n in names]},
-                             value=DEFAULT_PROFILE, scale=0, min_width=260)
+                             value=default, scale=0, min_width=260)
             with gr.Column(min_width=320):  # wraps below the selector on phones
-                description = gr.Markdown(describe(tr.lang, DEFAULT_PROFILE))
+                description = gr.Markdown(describe(tr.lang, default))
         with gr.Row():
             with gr.Column(scale=4):
                 with gr.Row():
@@ -627,7 +631,7 @@ def build_tab(app, tr, lang, browser_runs, tab):
         panels, preset_dds, settings = {}, [], []
         with tr(gr.Accordion, "advanced", open=False):
             for name in names:
-                with gr.Column(visible=name == DEFAULT_PROFILE) as panels[name]:
+                with gr.Column(visible=name == default) as panels[name]:
                     scope = f"{prefix}:{name}"
                     preset_controls = build_preset_bar(tr, scope)
                     panel_settings = []

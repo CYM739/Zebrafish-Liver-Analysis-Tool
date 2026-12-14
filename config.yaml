@@ -119,6 +119,28 @@ profiles:
       min_relative_brightness: 0.5
       exclude_border: true
 
+  # H&E: cell detection + random forest classification (epithelial/tumour, TIL, stroma/other) after
+  # Lombardi et al., J Hepatol 2026. The classifier is trained by scripts/he/train_classifier.py.
+  he-qupath:                           # the paper's QuPath 0.5.0 watershed detection (Python port)
+    he:
+      um_conversion: 0.25              # µm per pixel of the uploaded image (PanNuke / 40x scans: 0.25)
+      threshold: 0.1                   # Hematoxylin OD a nucleus must exceed (paper: 0.1)
+      min_area_um2: 7.0                # nucleus area range (paper: 7-500 µm²)
+      max_area_um2: 500.0
+      cell_expansion_um: 2.0           # cell = nucleus grown by this much (paper: 2 µm)
+      tissue_od_threshold: 0.15        # tissue area for TIL density: smoothed total optical density above this
+      classifier: he_classifier_qupath.joblib   # in models/
+  he-cpsam:                            # Cellpose-SAM nuclei; same cells, features and classifier design
+    he:
+      model: cpsam_v2
+      um_conversion: 0.25
+      diameter: 0                      # typical nucleus diameter in px; 0 = automatic
+      flow_threshold: 0.4
+      cellprob_threshold: 0.0
+      cell_expansion_um: 2.0
+      tissue_od_threshold: 0.15
+      classifier: he_classifier_cpsam.joblib
+
 app:
   server_name: 0.0.0.0        # reachable from other computers on the LAN
   server_port: 7860

@@ -1,6 +1,6 @@
 """Contract shared by every analysis profile.
 
-A profile module defines NAME and ANALYSES = {"count": Analysis, "boundary": Analysis, "cell": Analysis}.
+A profile module defines NAME and ANALYSES = {"count" | "boundary" | "cell" | "he": Analysis}.
 Analysis.run(img, cfg) takes a BGR image and that analysis' config, and returns result(...);
 an Analysis with stacks=True takes a stack.Stack instead, so it also handles z-stacks.
 "count" also takes cell_types: the COUNT_STAINS keys to count (default all).
@@ -11,6 +11,9 @@ from typing import Callable
 
 # Cell types the counting analysis finds, each with the BGR channel of its stain (red / green)
 COUNT_STAINS = {"macrophage": 2, "neutrophil": 1}
+
+# Analyses that may run a neural network: run in the model worker process
+MODEL_ANALYSES = {"cell", "he"}
 
 # Kinds of tunable setting, besides (min, max, step) sliders and None (free number)
 HSV = "hsv"    # <key>_lower / <key>_upper pair of [H, S, V]
