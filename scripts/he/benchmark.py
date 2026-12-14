@@ -1,4 +1,5 @@
-"""Compare he-qupath and he-cpsam on PanNuke liver tiles.
+"""Compare he-qupath and he-cpsam on PanNuke liver tiles (folders from datasets.py pannuke).
+For training on several public datasets and testing across them see cross_dataset.py.
 
 1. Nucleus detection vs ground truth (IoU >= 0.5): precision, recall, F1 for each fold; with --qupath, also the
    real QuPath 0.5.0 outputs (<stem>_nuclei.tif, from scripts/he/qupath/detect.groovy) and the agreement of the
@@ -15,8 +16,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import pannuke  # noqa: E402
-from train_classifier import fit  # noqa: E402
+import tilesets  # noqa: E402
+from train_classifier import fit, stack  # noqa: E402
 
 PROFILES = ("he-qupath", "he-cpsam")
 
@@ -35,11 +36,11 @@ def real_qupath(folds, qdirs):
     cfg = profile_config("he-qupath", "he")
     s = np.zeros(6)
     for fold, qdir in zip(folds, qdirs):
-        for p, img, gt, _ in pannuke.tiles(fold):
+        for p, img, gt, _ in tilesets.tiles(fold):
             q = tifffile.imread(Path(qdir) / f"{p.stem}_nuclei.tif").astype(np.int32)
-            port = detect(img, pannuke.PIXEL_UM, "qupath", cfg)[0]
-            a, ng, nq = pannuke.match(gt, q)
-            b, nq2, npt = pannuke.match(q, port)
+            port = detect(img, tilesets.meta(fold)["pixel_um"], "qupath", cfg)[0]
+            a, ng, nq = tilesets.match(gt, q)
+            b, nq2, npt = tilesets.match(q, port)
             s += [len(a), ng, nq, len(b), nq2, npt]
     return {"qupath_vs_gt": prf(*s[:3]), "port_vs_qupath": prf(*s[3:])}
 
@@ -48,24 +49,24 @@ def main(out, folds, qdirs):
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
     report = {}
     for profile in PROFILES:
-        data = [pannuke.build(profile, f, out / f"cache_{profile}_{Path(f).name}.npz") for f in folds]
+        data = [tilesets.build(profile, f, out / f"cache_{profile}_{Path(f).name}.npz") for f in folds]
         det = prf(sum(d["tp"].sum() for d in data), sum(d["gt_n"].sum() for d in data),
                   sum(d["n_pred"].sum() for d in data))
         det["sec_per_tile"] = round(float(np.mean([d["sec_per_tile"] for d in data])), 3)
         tr, te = data[:-1], data[-1]
-        rf = fit(np.concatenate([d["X"] for d in tr]), np.concatenate([d["y"] for d in tr]))
+        rf = fit(*stack(tr))
         pred = rf.predict(te["X"])
         lab = te["y"] >= 0
-        k = len(pannuke.CLASSES)
+        k = len(tilesets.CLASSES)
         cm = np.zeros((k, k), int)
         np.add.at(cm, (te["y"][lab], pred[lab]), 1)
         pred_til = np.bincount(te["tile"][pred == 1], minlength=len(te["gt_til"]))
         report[profile] = {
             "detection": det,
             "classification_test_fold": {
-                "confusion_rows_true_cols_pred": cm.tolist(), "classes": pannuke.CLASSES,
-                "recall": dict(zip(pannuke.CLASSES, (cm.diagonal() / np.maximum(cm.sum(1), 1)).round(3).tolist())),
-                "precision": dict(zip(pannuke.CLASSES, (cm.diagonal() / np.maximum(cm.sum(0), 1)).round(3).tolist()))},
+                "confusion_rows_true_cols_pred": cm.tolist(), "classes": tilesets.CLASSES,
+                "recall": dict(zip(tilesets.CLASSES, (cm.diagonal() / np.maximum(cm.sum(1), 1)).round(3).tolist())),
+                "precision": dict(zip(tilesets.CLASSES, (cm.diagonal() / np.maximum(cm.sum(0), 1)).round(3).tolist()))},
             "til_per_tile_test_fold": {
                 "pearson_r": round(float(np.corrcoef(pred_til, te["gt_til"])[0, 1]), 3),
                 "mean_abs_error": round(float(np.abs(pred_til - te["gt_til"]).mean()), 2),
