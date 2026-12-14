@@ -36,6 +36,9 @@ class JobCancelled(Exception):
     """Raised inside a worker at safe checkpoints when a user cancels the job."""
 
 
+_RECENT_LIST_DEFAULT = 20  # recent runs listed in the UI when max_saved_runs is 0 (no limit on disk)
+
+
 @dataclasses.dataclass(frozen=True)
 class JobConfig:
     """Validated configuration for RunStore and JobManager."""
@@ -49,10 +52,10 @@ class JobConfig:
     model_idle_unload_s: float = 300.0
 
     def __post_init__(self) -> None:
-        if self.retention_hours <= 0:
-            raise ValueError(f"retention_hours must be > 0, got {self.retention_hours}")
-        if self.max_saved_runs < 1:
-            raise ValueError(f"max_saved_runs must be >= 1, got {self.max_saved_runs}")
+        if self.retention_hours < 0:  # 0 = keep runs regardless of age
+            raise ValueError(f"retention_hours must be >= 0, got {self.retention_hours}")
+        if self.max_saved_runs < 0:  # 0 = keep any number of runs
+            raise ValueError(f"max_saved_runs must be >= 0, got {self.max_saved_runs}")
         if self.poll_interval_s < 0.2:
             raise ValueError(f"poll_interval_s must be >= 0.2, got {self.poll_interval_s}")
         if self.max_browser_history < 1:
@@ -272,7 +275,7 @@ class RunStore:
         return count
 
     def prune(self, active_run_ids: set[str] | None = None) -> int:
-        """Remove expired runs and enforce max_saved_runs on non-active directories."""
+        """Remove expired runs and enforce max_saved_runs on non-active directories (either limit 0 = off)."""
         active = active_run_ids or set()
         now = time.time()
         max_age_s = self.cfg.retention_hours * 3600.0
@@ -288,14 +291,14 @@ class RunStore:
             if manifest and manifest.get("status") in ACTIVE_STATUSES:
                 continue
             ts = float(manifest.get("created_at", child.stat().st_mtime)) if manifest else child.stat().st_mtime
-            if now - ts > max_age_s:
+            if max_age_s and now - ts > max_age_s:
                 shutil.rmtree(child, ignore_errors=True)
                 removed += 1
             else:
                 entries.append((ts, child))
 
         entries.sort(key=lambda item: item[0], reverse=True)
-        for _, stale_dir in entries[self.cfg.max_saved_runs :]:
+        for _, stale_dir in entries[self.cfg.max_saved_runs or len(entries) :]:
             shutil.rmtree(stale_dir, ignore_errors=True)
             removed += 1
         return removed
@@ -423,7 +426,7 @@ class JobManager:
 
     def list_recent(self, tab_prefix: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:
         """List recent server-wide runs (active + persisted) for a tab, newest first."""
-        cap = self.store.cfg.max_saved_runs if limit is None else limit
+        cap = (self.store.cfg.max_saved_runs or _RECENT_LIST_DEFAULT) if limit is None else limit
         by_id: dict[str, dict[str, Any]] = {}
         for manifest in self.store.list_manifests(tab_prefix=tab_prefix):
             rid = manifest.get("run_id")

@@ -4,8 +4,13 @@ All changes relative to the [original repository](https://github.com/dhcl8881/nh
 
 ## [Unreleased] - 2026-12-14 (lower idle memory)
 
+### Added
+
+- N/C tab method `cpsam-v1-main` ("Cellpose-SAM (main, 2D)"): cpsam-v1's N/C analysis and defaults exactly as on main (79e35ca), before z-stacks and the QC pipeline, kept to compare results with the current cpsam-v1. Only its model loading uses the shared cache (same weights, idle unload). Checked identical to main's code on Ctrl-1 (same 202 cells, values and result image). A z-stack is analysed with it only when its layer range is a single layer.
+
 ### Changed
 
+- Finished runs are no longer deleted automatically: `app.result_retention_hours` and `app.max_saved_runs` default to 0, which now means no limit (age / number). The UI's recent-runs list still shows the newest 20.
 - Cell analyses (the ones that run a neural network) run in a separate model worker process (`model_worker.py`), which keeps its models loaded between jobs and is stopped after `app.model_idle_unload_s` idle seconds. torch, CUDA and the cuDNN/cuBLAS kernels take ~2.5 GB of host memory once a model has run, which a process cannot give back; stopping the worker returns all of it, so the server idles at the same memory as before the first analysis. A worker that crashes fails only its job; the next one starts a new worker. The worker exits by itself if the server goes away. `app.model_worker_process: false` runs analyses in the server process as before. The analysis code moved from `app.py` to `analysis.py`, unchanged, so the worker can import it without the server's state.
 - torch, torchvision and cellpose are no longer imported at startup, only by the first cell analysis (`torch_runtime.py`); counting and boundary analyses never load them. The startup GPU/CPU line and the settings JSON's device come from NVML until torch is loaded (same name as torch reports; torch is asked when NVML cannot tell unambiguously). matplotlib is imported on the first SuperPlot. Measured with `scripts/mem_probe.py`: Private Bytes at startup 1401 → 170 MB, threads 30 → 8.
 - OpenBLAS (numpy/scipy) runs one thread (`app.blas_threads`): each thread reserved ~29 MB, and BLAS is only used on tiny vectors. PyTorch CPU threads are set explicitly (`app.torch_threads`, `app.torch_interop_threads`; 0 = PyTorch defaults).

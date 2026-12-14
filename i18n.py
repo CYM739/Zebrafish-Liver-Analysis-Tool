@@ -19,6 +19,12 @@ STRINGS = {
     "profile": {"en": "Analysis method", "zh": "分析方法"},
     "profile_dhcl8881": {"en": "dhcl8881", "zh": "dhcl8881"},
     "profile_cpsam-v1": {"en": "Cellpose-SAM", "zh": "Cellpose-SAM"},
+    "profile_cpsam-v1-main": {"en": "Cellpose-SAM (main, 2D)", "zh": "Cellpose-SAM（main 舊版 2D）"},
+    "profile_desc_cpsam-v1-main": {
+        "en": "Cellpose-SAM as on main before z-stack support, one image at a time, kept for comparison. "
+              "For a z-stack, set its layer range to a single layer.",
+        "zh": "main 分支上、多層分析前的 Cellpose-SAM 方法，一次分析一張影像，保留供比較。"
+              "z-stack 請在樣本表把層範圍設為單一層。"},
     "profile_desc_dhcl8881": {
         "en": "Source: [dhcl8881/nhri](https://github.com/dhcl8881/nhri)",
         "zh": "來源：[dhcl8881/nhri](https://github.com/dhcl8881/nhri)"},

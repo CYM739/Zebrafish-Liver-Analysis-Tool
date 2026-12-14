@@ -100,14 +100,33 @@ profiles:
       segmentation_3d: false           # dev-only: Cellpose native do_3D=True (best when anisotropy <= 4, e.g. z <= 1 um)
       anisotropy: null                 # null = auto (z_um / um_conversion); only used when segmentation_3d is true
 
+  # cpsam-v1's 2D N/C method and defaults as on main (79e35ca), frozen to compare with the multi-layer cpsam-v1.
+  cpsam-v1-main:
+    offered_in_app: [cell]
+    cell:
+      model: cpsam_v2
+      um_conversion: 0.181
+      nc_denominator: cell
+      cell_channel: blue
+      cell_membrane_only: false
+      nucleus_channel: red
+      diameter: 0
+      flow_threshold: 0.4
+      cellprob_threshold: 0.0
+      nucleus_edge: 0.5
+      nucleus_overlap_min: 0.5
+      max_nucleus_fraction: 0.8
+      min_relative_brightness: 0.5
+      exclude_border: true
+
 app:
   server_name: 0.0.0.0        # reachable from other computers on the LAN
   server_port: 7860
   default_language: zh        # zh | en
   result_retention_minutes: 120
   results_dir: runs                 # persistent background-job outputs (gitignored)
-  result_retention_hours: 72        # keep completed runs on disk for this many hours
-  max_saved_runs: 20                # max finished runs kept on disk
+  result_retention_hours: 0         # keep completed runs on disk for this many hours (0 = never delete by age)
+  max_saved_runs: 0                 # max finished runs kept on disk (0 = no limit; the UI lists the newest 20)
   cleanup_inputs_after_run: true    # remove staged input copies once a run finishes
   job_poll_interval_s: 1.5          # UI progress polling interval (seconds)
   max_browser_history: 10           # recent runs remembered per tab in browser localStorage
