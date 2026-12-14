@@ -1,7 +1,8 @@
 """Contract shared by every analysis profile.
 
 A profile module defines NAME and ANALYSES = {"count": Analysis, "boundary": Analysis, "cell": Analysis}.
-Analysis.run(img, cfg) takes a BGR image and that analysis' config, and returns result(...).
+Analysis.run(img, cfg) takes a BGR image and that analysis' config, and returns result(...);
+an Analysis with stacks=True takes a stack.Stack instead, so it also handles z-stacks.
 "count" also takes cell_types: the COUNT_STAINS keys to count (default all).
 """
 import statistics
@@ -20,6 +21,7 @@ BOOL = "bool"
 class Analysis:
     run: Callable
     settings: tuple  # (config key, i18n label key, (min, max, step) | HSV | BOOL | None) shown in Advanced Settings
+    stacks: bool = False  # run takes a stack.Stack (plain image = one layer) instead of a BGR image
 
 
 class ModelUnavailable(Exception):

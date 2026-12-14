@@ -1,10 +1,10 @@
 """The original author's (dhcl8881) algorithms and models, unchanged: liver/, liver1/ and cell/."""
-import functools
-
-from cell.main import analyze_cells, load_models, summarize_cells
 from liver.main import count_cells
 from liver1.main import detect_boundary
+from model_cache import MODEL_CACHE
 from profiles.base import COUNT_STAINS, HSV, Analysis, ModelUnavailable, result
+from torch_runtime import import_torch
+from tracker import report
 
 NAME = "dhcl8881"
 _CELL_TYPES = (  # (cell type, count_cells key, its result image, caption)
@@ -16,8 +16,11 @@ _CELL_TYPES = (  # (cell type, count_cells key, its result image, caption)
 def count(img, cfg, cell_types=tuple(COUNT_STAINS)):
     r = count_cells(img, cfg)
     kinds = [k for k in _CELL_TYPES if k[0] in cell_types]
+    images = [(key, caption, r[image], {"n": len(r[key])}) for _, key, image, caption in kinds]
+    if len(kinds) == 1:
+        images.append(("original", "cap_original", img, {}))
     return result(
-        images=[(key, caption, r[image], {"n": len(r[key])}) for _, key, image, caption in kinds],
+        images=images,
         cells=[{"image": key, "cell_type": cell_type, **c} for cell_type, key, _, _ in kinds for c in r[key]],
         summary={f"{cell_type}_count": len(r[key]) for cell_type, key, _, _ in kinds},
         warning=r["warning"])
@@ -25,21 +28,29 @@ def count(img, cfg, cell_types=tuple(COUNT_STAINS)):
 
 def boundary(img, cfg):
     r = detect_boundary(img, cfg)
-    return result(images=[("boundary", "cap_boundary", r["output_img"], {})], warning=r["warning"])
+    return result(images=[("boundary", "cap_boundary", r["output_img"], {}),
+                          ("original", "cap_original", img, {})], warning=r["warning"])
 
 
-@functools.cache
 def _models():
-    try:
-        return load_models()
-    except FileNotFoundError as e:
-        raise ModelUnavailable("warn_model_missing") from e
+    def _load():
+        report("stage_model_load", slow_ok=120)
+        import_torch()  # thread limits before the first torch work
+        from cell.main import load_models  # torch + torchvision: loaded only for this analysis
+        try:
+            return load_models()
+        except FileNotFoundError as e:
+            raise ModelUnavailable("warn_model_missing") from e
+    return MODEL_CACHE.get_or_load("dhcl8881:cell", _load)
 
 
 def cell(img, cfg):
-    r = analyze_cells(img, _models(), cfg)
+    models = _models()
+    from cell.main import analyze_cells, summarize_cells
+    r = analyze_cells(img, models, cfg)
     return result(
         images=[("segmentation", "cap_segmentation", r["annotated_img"], {"n": len(r["cells"])}),
+                ("original", "cap_original", img, {}),
                 ("all_nuclei", "cap_all_nuclei", r["all_circles_img"], {"n": r["n_candidates"]})],
         cells=[{"image": "segmentation", **c} for c in r["cells"]],
         crops=r["cell_gallery"],
