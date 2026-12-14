@@ -12,7 +12,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import torch
 from scipy import ndimage
 
 from annotate import depth_coded, draw_labels, orthogonal
@@ -26,6 +25,7 @@ from profiles.cpsam_v1.qc import (
     summarize_exclusions,
 )
 from stack import CHANNELS
+from torch_runtime import import_torch
 from tracker import report
 
 log = logging.getLogger(__name__)
@@ -40,6 +40,7 @@ _MEASUREMENTS = ("cell_area_um2", "nuclear_area_um2", "cytoplasmic_area_um2", "n
 
 def _model(name):
     def _load():
+        torch = import_torch()  # thread limits before the first torch work
         from cellpose import models  # heavy import, only when this profile is used
         if (models.MODEL_DIR / name).exists() or Path(name).exists():
             report("stage_model_load", slow_ok=120)

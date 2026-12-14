@@ -1,9 +1,9 @@
 """The original author's (dhcl8881) algorithms and models, unchanged: liver/, liver1/ and cell/."""
-from cell.main import analyze_cells, load_models, summarize_cells
 from liver.main import count_cells
 from liver1.main import detect_boundary
 from model_cache import MODEL_CACHE
 from profiles.base import COUNT_STAINS, HSV, Analysis, ModelUnavailable, result
+from torch_runtime import import_torch
 from tracker import report
 
 NAME = "dhcl8881"
@@ -35,6 +35,8 @@ def boundary(img, cfg):
 def _models():
     def _load():
         report("stage_model_load", slow_ok=120)
+        import_torch()  # thread limits before the first torch work
+        from cell.main import load_models  # torch + torchvision: loaded only for this analysis
         try:
             return load_models()
         except FileNotFoundError as e:
@@ -43,7 +45,9 @@ def _models():
 
 
 def cell(img, cfg):
-    r = analyze_cells(img, _models(), cfg)
+    models = _models()
+    from cell.main import analyze_cells, summarize_cells
+    r = analyze_cells(img, models, cfg)
     return result(
         images=[("segmentation", "cap_segmentation", r["annotated_img"], {"n": len(r["cells"])}),
                 ("original", "cap_original", img, {}),

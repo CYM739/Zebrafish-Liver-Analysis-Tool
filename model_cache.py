@@ -13,16 +13,21 @@ import threading
 import time
 from typing import Any, Callable, TypeVar
 
-import torch
+from torch_runtime import loaded_torch
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
 def _release_cuda_memory() -> None:
-    """Run garbage collection and return freed CUDA blocks to the OS."""
+    """Run garbage collection and return freed CUDA blocks to the driver.
+
+    torch is only consulted if an analysis already imported it, and CUDA only if it was initialised:
+    releasing must never be what loads either of them.
+    """
     gc.collect()
-    if torch.cuda.is_available():
+    torch = loaded_torch()
+    if torch is not None and torch.cuda.is_initialized():
         torch.cuda.empty_cache()
         ipc_collect = getattr(torch.cuda, "ipc_collect", None)
         if callable(ipc_collect):

@@ -4,11 +4,7 @@ large marker, and each group's mean of larva medians ± SEM, so the larva, not t
 Text is in English, as figures go into papers. Each larva has its own column of dots inside its group, labelled
 with its name, so larvae are told apart by position, not by colour.
 """
-import matplotlib
-
-matplotlib.use("Agg")  # no display: render to files only
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
+import numpy as np
 
 # Validated categorical slots 1-3 (dataviz reference palette); more groups share the first colour
 _GROUP_COLOURS = ("#257de0", "#f47230", "#00b894")
@@ -36,8 +32,17 @@ def larva_table(cells, metrics):
     return table.sort_values("group", key=lambda g: g == _UNGROUPED, kind="stable", ignore_index=True)
 
 
+def _pyplot():
+    """matplotlib.pyplot, imported on the first plot (not at app start: ~18 MB)."""
+    import matplotlib
+    matplotlib.use("Agg")  # no display: render to files only
+    import matplotlib.pyplot as plt
+    return plt
+
+
 def superplot(cells, metric, label, path):
     """Save a SuperPlot of one per-cell metric (a column of the per-cell table) to path."""
+    plt = _pyplot()
     larvae, cells = larva_table(cells, [metric]), _identified(cells)
     groups = list(larvae["group"].unique())
     width = max(2.2 + 1.4 * len(groups) + 0.25 * len(larvae), 4.0)
