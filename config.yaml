@@ -119,17 +119,31 @@ profiles:
       min_relative_brightness: 0.5
       exclude_border: true
 
-  # H&E: cell detection + random forest classification (epithelial/tumour, TIL, stroma/other) after
-  # Lombardi et al., J Hepatol 2026. The classifier is trained by scripts/he/train_classifier.py.
+  # H&E: nucleus detection, hepatocyte nuclear phenotypes ("he") and, on request, cell classification
+  # (epithelial/tumour, TIL, stroma/other) after Lombardi et al., J Hepatol 2026 ("he_til", same settings).
   he-qupath:                           # the paper's QuPath 0.5.0 watershed detection (Python port)
     he:
       um_conversion: 0.25              # µm per pixel of the uploaded image (PanNuke / 40x scans: 0.25)
       threshold: 0.1                   # Hematoxylin OD a nucleus must exceed (paper: 0.1)
       min_area_um2: 7.0                # nucleus area range (paper: 7-500 µm²)
       max_area_um2: 500.0
-      cell_expansion_um: 2.0           # cell = nucleus grown by this much (paper: 2 µm)
-      tissue_od_threshold: 0.15        # tissue area for TIL density: smoothed total optical density above this
-      classifier: he_classifier_qupath.joblib   # in models/
+      cell_expansion_um: 2.0           # TIL classification: cell = nucleus grown by this much (paper: 2 µm)
+      classifier: he_classifier_qupath.joblib   # TIL classification, in models/ (scripts/he/train_classifier.py)
+      tissue_od_threshold: 0.15        # tissue area: smoothed total optical density above this; also the
+                                       # unstained gap (sinusoid) that separates nuclei of two cells
+      # Hepatocyte nuclear phenotypes (profiles/he/phenotypes.py); rules, to calibrate on control livers
+      hep_min_area_um2: 12.0           # hepatocyte nucleus: at least this area ...
+      hep_max_eccentricity: 0.85       # ... and not elongated (leaves out lymphocytes, endothelium, red cells)
+      karyo_ref_area_um2: 0            # reference nucleus area: 0 = median hepatocyte nucleus of each image;
+                                       # set the control median to measure disease images against controls
+      karyo_diameter_factor: 1.5       # karyomegaly: diameter at least this times the reference diameter
+      multi_gap_um: 1.5                # nuclei of one cell: at most this far apart (edge to edge) ...
+      multi_max_span_um: 20            # ... and a group no wider than this (centre to centre)
+      mitosis_h_ratio: 1.5             # mitotic figure: mean hematoxylin OD at least this times the median
+      mitosis_h_std_ratio: 0.3         # hepatocyte nucleus, and its OD standard deviation at least this times it
+      mitosis_min_area_um2: 8          # (NuCLS mitotic figures: ~half found, ~half of candidates real)
+      crop_um: 30                      # candidate crop size
+      max_crops: 100                   # at most this many crops per phenotype and image
   he-cpsam:                            # Cellpose-SAM nuclei; same cells, features and classifier design
     he:
       model: cpsam_v2
@@ -138,8 +152,22 @@ profiles:
       flow_threshold: 0.4
       cellprob_threshold: 0.0
       cell_expansion_um: 2.0
-      tissue_od_threshold: 0.15
       classifier: he_classifier_cpsam.joblib
+      tissue_od_threshold: 0.15        # tissue area: smoothed total optical density above this; also the
+                                       # unstained gap (sinusoid) that separates nuclei of two cells
+      # Hepatocyte nuclear phenotypes (profiles/he/phenotypes.py); rules, to calibrate on control livers
+      hep_min_area_um2: 12.0           # hepatocyte nucleus: at least this area ...
+      hep_max_eccentricity: 0.85       # ... and not elongated (leaves out lymphocytes, endothelium, red cells)
+      karyo_ref_area_um2: 0            # reference nucleus area: 0 = median hepatocyte nucleus of each image;
+                                       # set the control median to measure disease images against controls
+      karyo_diameter_factor: 1.5       # karyomegaly: diameter at least this times the reference diameter
+      multi_gap_um: 1.5                # nuclei of one cell: at most this far apart (edge to edge) ...
+      multi_max_span_um: 20            # ... and a group no wider than this (centre to centre)
+      mitosis_h_ratio: 1.5             # mitotic figure: mean hematoxylin OD at least this times the median
+      mitosis_h_std_ratio: 0.3         # hepatocyte nucleus, and its OD standard deviation at least this times it
+      mitosis_min_area_um2: 8          # (NuCLS mitotic figures: ~half found, ~half of candidates real)
+      crop_um: 30                      # candidate crop size
+      max_crops: 100                   # at most this many crops per phenotype and image
 
 app:
   server_name: 0.0.0.0        # reachable from other computers on the LAN

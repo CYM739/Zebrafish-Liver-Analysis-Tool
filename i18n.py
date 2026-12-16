@@ -14,8 +14,16 @@ STRINGS = {
     "btn_boundary": {"en": "Detect Boundary", "zh": "偵測範圍"},
     "btn_cell": {"en": "Analyze Cells", "zh": "分析細胞"},
     "btn_combined": {"en": "Run Combined Analysis", "zh": "執行綜合分析"},
-    "tab_he": {"en": "H&E Cell Classification", "zh": "H&E 細胞分類"},
-    "btn_he": {"en": "Classify Cells", "zh": "分類細胞"},
+    "tab_he": {"en": "H&E Hepatocyte Nuclei", "zh": "H&E 肝細胞核分析"},
+    "btn_he": {"en": "Analyze Nuclei", "zh": "分析細胞核"},
+    "section_he_til": {"en": "TIL classification (Lombardi et al. 2026)", "zh": "TIL 分類（Lombardi 等人 2026）"},
+    "note_he_til": {
+        "en": "Classifies every cell of the uploaded images as epithelial/tumour, TIL or stroma/other with the "
+              "random forest of the selected method, using the settings above. Runs only when you press the button.",
+        "zh": "用所選方法的隨機森林，把上傳影像的每個細胞分成上皮／腫瘤、TIL 或基質／其他，設定沿用上方。"
+              "按下按鈕才會執行。"},
+    "btn_he_til": {"en": "Classify Cells", "zh": "分類細胞"},
+    "he_candidates": {"en": "Candidates to confirm by eye", "zh": "候選異常細胞核（請人工確認）"},
 
     # Analysis profiles
     "profile": {"en": "Analysis method", "zh": "分析方法"},
@@ -36,16 +44,19 @@ STRINGS = {
     "profile_he-qupath": {"en": "QuPath watershed (paper)", "zh": "QuPath 分水嶺（論文方法）"},
     "profile_he-cpsam": {"en": "Cellpose-SAM", "zh": "Cellpose-SAM"},
     "profile_desc_he-qupath": {
-        "en": "QuPath 0.5.0 cell detection and random forest classifier as in Lombardi et al., "
-              "[J Hepatol 2026](https://doi.org/10.1016/j.jhep.2026.05.018), reimplemented in Python. "
-              "Classes: epithelial/tumour, TIL, stroma/other. Set µm per pixel in Advanced Settings.",
-        "zh": "Lombardi 等人 [J Hepatol 2026](https://doi.org/10.1016/j.jhep.2026.05.018) 使用的 QuPath 0.5.0 "
-              "細胞偵測與隨機森林分類器，以 Python 重新實作。類別：上皮／腫瘤、TIL、基質／其他。"
+        "en": "Nuclei from QuPath 0.5.0 cell detection as in Lombardi et al., "
+              "[J Hepatol 2026](https://doi.org/10.1016/j.jhep.2026.05.018), reimplemented in Python. Then "
+              "karyomegaly, bi-/trinucleated hepatocytes and mitotic figures by rules. Set µm per pixel in "
+              "Advanced Settings.",
+        "zh": "細胞核以 Lombardi 等人 [J Hepatol 2026](https://doi.org/10.1016/j.jhep.2026.05.018) 使用的 "
+              "QuPath 0.5.0 細胞偵測（Python 重新實作）找出，再以規則判定核增大、雙核／三核肝細胞與有絲分裂。"
               "請在進階設定填入每像素微米數。"},
     "profile_desc_he-cpsam": {
-        "en": "Nuclei from Cellpose-SAM; cells, features and classifier as in the QuPath method, "
-              "so the two differ only in nucleus detection.",
-        "zh": "細胞核改由 Cellpose-SAM 偵測；細胞、特徵與分類器和 QuPath 方法相同，兩者只差在細胞核偵測。"},
+        "en": "Nuclei from Cellpose-SAM (more accurate outlines than the QuPath method on every public dataset "
+              "tested); the phenotype rules and TIL classification are the same, so the two differ only in "
+              "nucleus detection. Set µm per pixel in Advanced Settings.",
+        "zh": "細胞核由 Cellpose-SAM 偵測（在測試過的公開資料集上輪廓都比 QuPath 方法準），表型規則與 TIL "
+              "分類相同，兩者只差在細胞核偵測。請在進階設定填入每像素微米數。"},
 
     # Shared components
     "upload": {"en": "Upload Images", "zh": "上傳影像"},
@@ -127,6 +138,20 @@ STRINGS = {
     "he_max_area": {"en": "Maximum nucleus area (µm²)", "zh": "最大細胞核面積 (µm²)"},
     "he_cell_expansion": {"en": "Cell expansion around nucleus (µm)", "zh": "細胞核向外擴張成細胞 (µm)"},
     "he_tissue_od": {"en": "Tissue threshold (optical density)", "zh": "組織門檻（光密度）"},
+    "he_hep_min_area": {"en": "Hepatocyte nucleus: minimum area (µm²)", "zh": "肝細胞核：最小面積 (µm²)"},
+    "he_hep_max_ecc": {"en": "Hepatocyte nucleus: maximum eccentricity (1 = line)",
+                       "zh": "肝細胞核：最大離心率（1 = 線狀）"},
+    "he_karyo_ref_area": {"en": "Karyomegaly: reference nucleus area (µm²; 0 = median of each image, "
+                                "or enter the control median)",
+                          "zh": "核增大：參考核面積（µm²；0 = 每張影像的中位數，或填對照組中位數）"},
+    "he_karyo_factor": {"en": "Karyomegaly: diameter at least × reference", "zh": "核增大：直徑至少為參考的幾倍"},
+    "he_multi_gap": {"en": "Bi-/trinucleated: maximum gap between nuclei (µm)", "zh": "雙核／三核：核間最大距離 (µm)"},
+    "he_multi_span": {"en": "Bi-/trinucleated: maximum group width (µm)", "zh": "雙核／三核：群組最大寬度 (µm)"},
+    "he_mitosis_h_ratio": {"en": "Mitosis: hematoxylin at least × median hepatocyte nucleus",
+                           "zh": "有絲分裂：蘇木精至少為肝細胞核中位數的幾倍"},
+    "he_mitosis_h_std": {"en": "Mitosis: staining unevenness at least (SD ÷ median)",
+                         "zh": "有絲分裂：染色不均至少（標準差 ÷ 中位數）"},
+    "he_mitosis_min_area": {"en": "Mitosis: minimum area (µm²)", "zh": "有絲分裂：最小面積 (µm²)"},
     "hough_param1": {"en": "Nucleus edge sensitivity", "zh": "細胞核邊緣門檻"},
     "hough_param2": {"en": "Nucleus roundness", "zh": "細胞核圓度要求"},
     "hough_min_radius": {"en": "Minimum nucleus radius (px)", "zh": "最小細胞核半徑（像素）"},
@@ -151,6 +176,15 @@ STRINGS = {
     "cap_original": {"en": "Original · {name}", "zh": "原圖 · {name}"},
     "cap_he_classes": {"en": "Classified cells ({n}, {til} TIL) · red epithelial/tumour, green TIL, blue stroma · {name}",
                        "zh": "細胞分類（{n} 個，TIL {til} 個）· 紅：上皮／腫瘤、綠：TIL、藍：基質 · {name}"},
+    "cap_he_phenotypes": {
+        "en": "{n} hepatocyte nuclei · magenta karyomegaly ({k}), orange trinucleated ({t}), yellow binucleated, "
+              "red mitosis candidates ({m}), blue other hepatocytes, grey non-hepatocyte · {name}",
+        "zh": "肝細胞核 {n} 個 · 洋紅：核增大（{k}）、橘：三核（{t}）、黃：雙核、紅：有絲分裂候選（{m}）、"
+              "藍：其他肝細胞、灰：非肝細胞 · {name}"},
+    "cap_he_mitosis": {"en": "Mitosis? #{id} · {name}", "zh": "有絲分裂？#{id} · {name}"},
+    "cap_he_trinucleate": {"en": "Trinucleated? #{id} · {name}", "zh": "三核？#{id} · {name}"},
+    "cap_he_multinucleate": {"en": "4+ nuclei? #{id} · {name}", "zh": "四核以上？#{id} · {name}"},
+    "cap_he_karyomegaly": {"en": "Karyomegaly? #{id} · {name}", "zh": "核增大？#{id} · {name}"},
     "cap_he_nuclei": {"en": "Detected nuclei ({n}), not classified · {name}",
                       "zh": "偵測到的細胞核（{n} 個），未分類 · {name}"},
     "cap_segmentation": {"en": "Cytoplasm segmentation ({n} cells) · {name}", "zh": "細胞質分割（{n} 個細胞）· {name}"},
@@ -247,6 +281,10 @@ STRINGS = {
         "zh": "測量細胞特徵中"},
     "stage_he_classify": {"en": "classifying cells",
         "zh": "分類細胞中"},
+    "stage_he_phenotypes": {"en": "measuring nuclear phenotypes",
+        "zh": "測量細胞核表型中"},
+    "stage_run_he_til": {"en": "starting TIL classification",
+        "zh": "開始 TIL 分類"},
     "stage_segment_cells": {"en": "layer {z}/{n}: segmenting cells",
         "zh": "第 {z}/{n} 層：分割細胞"},
     "stage_segment_nuclei": {"en": "layer {z}/{n}: segmenting nuclei",
@@ -303,7 +341,6 @@ STRINGS = {
     "col_z_layer": {"en": "Measured layer (z)", "zh": "測量層 (z)"},
     "col_depth_um": {"en": "Depth (µm)", "zh": "深度 (µm)"},
     "col_n_layers": {"en": "Layers with nucleus", "zh": "細胞核跨越層數"},
-    "col_n_nuclei": {"en": "Nuclei", "zh": "細胞核數"},
     "col_membrane_brightness": {"en": "Membrane brightness", "zh": "細胞膜淨亮度"},
     "col_membrane_coverage": {"en": "Membrane coverage", "zh": "細胞膜覆蓋率"},
     "col_result_image": {"en": "Result image", "zh": "結果圖"},
@@ -320,13 +357,38 @@ STRINGS = {
     "col_cell_class": {"en": "Class", "zh": "類別"},
     "col_class_probability": {"en": "Class probability", "zh": "類別機率"},
     "col_nucleus_h_od": {"en": "Nucleus hematoxylin OD", "zh": "細胞核蘇木精 OD"},
-    "col_n_cells": {"en": "Cells", "zh": "細胞數"},
     "col_tissue_area_mm2": {"en": "Tissue area (mm²)", "zh": "組織面積 (mm²)"},
     "col_n_epithelial_tumour": {"en": "Epithelial/tumour cells", "zh": "上皮／腫瘤細胞數"},
     "col_n_TIL": {"en": "TILs", "zh": "TIL 數"},
     "col_n_stroma_other": {"en": "Stroma/other cells", "zh": "基質／其他細胞數"},
     "col_til_per_mm2": {"en": "TILs per mm² tissue", "zh": "每 mm² 組織 TIL 數"},
     "col_til_percent": {"en": "TIL % of cells", "zh": "TIL 佔細胞 %"},
+    "col_nuclear_diameter_um": {"en": "Nuclear diameter (µm)", "zh": "核直徑 (µm)"},
+    "col_eccentricity": {"en": "Eccentricity", "zh": "離心率"},
+    "col_solidity": {"en": "Solidity", "zh": "實心度"},
+    "col_h_od_ratio": {"en": "Hematoxylin ÷ median", "zh": "蘇木精 ÷ 中位數"},
+    "col_hepatocyte": {"en": "Hepatocyte", "zh": "肝細胞"},
+    "col_karyomegaly": {"en": "Karyomegaly", "zh": "核增大"},
+    "col_nuclei_group": {"en": "Nucleus group", "zh": "核群組"},
+    "col_group_size": {"en": "Nuclei in group", "zh": "群組核數"},
+    "col_mitosis_candidate": {"en": "Mitosis candidate", "zh": "有絲分裂候選"},
+    "col_n_nuclei": {"en": "Nuclei", "zh": "細胞核數"},
+    "col_n_hepatocyte_nuclei": {"en": "Hepatocyte nuclei", "zh": "肝細胞核數"},
+    "col_n_hepatocytes": {"en": "Hepatocytes (groups counted once)", "zh": "肝細胞數（多核算一個）"},
+    "col_median_hepatocyte_nuclear_area_um2": {"en": "Median hepatocyte nuclear area (µm²)",
+                                               "zh": "肝細胞核面積中位數 (µm²)"},
+    "col_karyomegaly_reference_area_um2": {"en": "Karyomegaly reference area (µm²)", "zh": "核增大參考面積 (µm²)"},
+    "col_n_karyomegaly": {"en": "Karyomegaly nuclei", "zh": "核增大數"},
+    "col_karyomegaly_percent": {"en": "Karyomegaly % of hepatocyte nuclei", "zh": "核增大佔肝細胞核 %"},
+    "col_n_binucleate": {"en": "Binucleated", "zh": "雙核數"},
+    "col_binucleate_percent": {"en": "Binucleated % of hepatocytes", "zh": "雙核佔肝細胞 %"},
+    "col_n_trinucleate": {"en": "Trinucleated", "zh": "三核數"},
+    "col_trinucleate_per_1000": {"en": "Trinucleated per 1000 hepatocytes", "zh": "每千肝細胞三核數"},
+    "col_n_multinucleate_4plus": {"en": "4+ nuclei", "zh": "四核以上數"},
+    "col_n_mitosis_candidates": {"en": "Mitosis candidates", "zh": "有絲分裂候選數"},
+    "col_mitosis_candidates_per_1000": {"en": "Mitosis candidates per 1000 hepatocytes",
+                                        "zh": "每千肝細胞有絲分裂候選數"},
+    "col_mitosis_candidates_per_mm2": {"en": "Mitosis candidates per mm² tissue", "zh": "每 mm² 組織有絲分裂候選數"},
     "col_possibly_merged": {"en": "Possibly merged", "zh": "可能黏連"},
     "col_classifier_score": {"en": "Detection score", "zh": "判定分數"},
     "col_crop_image": {"en": "Cell image", "zh": "單一細胞圖"},

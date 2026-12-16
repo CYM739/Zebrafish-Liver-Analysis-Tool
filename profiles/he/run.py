@@ -1,9 +1,10 @@
-"""H&E analysis shared by the he-qupath and he-cpsam profiles: detect nuclei, build cells, measure features,
-classify each cell with the random forest and report counts and TIL density.
+"""H&E analyses shared by the he-qupath and he-cpsam profiles; only nucleus detection differs between them, so
+results can be compared method against method.
 
-Only nucleus detection differs between the profiles; features and classifier are the same, so results
-can be compared method against method. Features and cells are computed at QuPath's detection resolution
-(0.5 µm/px) for both detectors.
+"he": detect nuclei and measure hepatocyte nuclear phenotypes (karyomegaly, bi-/trinucleated hepatocytes,
+mitotic figures; see phenotypes.py), with crops of the candidates to confirm by eye.
+"he_til": build cells, measure features at QuPath's detection resolution (0.5 µm/px), classify each cell with
+the random forest of Lombardi et al. 2026 and report counts and TIL density.
 """
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from skimage import morphology, segmentation, transform
 
 from model_cache import MODEL_CACHE
 from profiles.base import ModelUnavailable, result
-from profiles.he import features, qupath_watershed as qw
+from profiles.he import features, phenotypes, qupath_watershed as qw
 from tracker import report
 
 MODELS_DIR = Path(__file__).resolve().parents[2] / "models"
@@ -102,7 +103,70 @@ def _overlay(bgr, nuc, cls_of):
     return out
 
 
-def make_run(detector):
+# Phenotypes shown as crops, in gallery order, with their caption keys
+CROP_KINDS = {"mitosis": "cap_he_mitosis", "trinucleate": "cap_he_trinucleate",
+              "multinucleate": "cap_he_multinucleate", "karyomegaly": "cap_he_karyomegaly"}
+
+
+def make_phenotype_run(detector):
+    def run(img, cfg):
+        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        px_um = cfg["um_conversion"]
+        nuc, _, _, work, _ = detect(rgb, px_um, detector, cfg)
+        report("stage_he_phenotypes")
+        rows, summary, kind = phenotypes.analyse(rgb, nuc, px_um, cfg, cfg["tissue_od_threshold"])
+        tissue_mm2 = float(tissue_mask(work, cfg["tissue_od_threshold"]).sum() * PX_AREA_UM2 / 1e6)
+        summary["tissue_area_mm2"] = round(tissue_mm2, 4)
+        summary["mitosis_candidates_per_mm2"] = \
+            round(summary["n_mitosis_candidates"] / tissue_mm2, 2) if tissue_mm2 > 0 else None
+        ov = phenotypes.overlay(img, nuc, kind)
+
+        # One crop per candidate (per group for grouped nuclei, centred on the group), at most max_crops a kind
+        half = max(8, int(round(cfg["crop_um"] / px_um / 2)))
+        by_group = {}
+        for r in rows:
+            if r["group_size"] > 1:
+                by_group.setdefault(r["nuclei_group"], []).append(r)
+        crop_of, shown = {}, dict.fromkeys(CROP_KINDS, 0)
+        for r in rows:
+            k = kind[r["label"]]
+            if k not in CROP_KINDS or shown[k] >= cfg["max_crops"]:
+                continue
+            members = by_group.get(r["nuclei_group"], [r]) if r["group_size"] > 1 else [r]
+            if members[0] is not r:
+                continue  # a group's crop goes on its first nucleus
+            cy = float(np.mean([m["cy"] for m in members])); cx = float(np.mean([m["cx"] for m in members]))
+            crop_of[r["label"]] = (k, phenotypes.crop(ov, cy, cx, half))
+            shown[k] += 1
+
+        order = {k: i for i, k in enumerate(CROP_KINDS)}
+        rows.sort(key=lambda r: (order.get(crop_of[r["label"]][0], 0) if r["label"] in crop_of else len(order),
+                                 r["label"]))
+        cells, crops = [], []
+        for r in rows:
+            cell = {"image": "he_phenotypes", "cell_id": r["label"], "x": round(r["cx"], 1), "y": round(r["cy"], 1),
+                    "nuclear_area_um2": round(r["area_um2"], 2), "nuclear_diameter_um": round(r["diameter_um"], 2),
+                    "eccentricity": round(r["eccentricity"], 3), "solidity": round(r["solidity"], 3),
+                    "nucleus_h_od": round(r["h_od"], 4),
+                    "h_od_ratio": round(r["h_ratio"], 3) if r["h_ratio"] is not None else None,
+                    "hepatocyte": r["hepatocyte"], "karyomegaly": r["karyomegaly"],
+                    "nuclei_group": r["nuclei_group"], "group_size": r["group_size"],
+                    "mitosis_candidate": r["mitosis_candidate"]}
+            if r["label"] in crop_of:
+                k, c = crop_of[r["label"]]
+                cell["crop_caption"] = CROP_KINDS[k]
+                crops.append(c)
+            else:
+                crops.append(None)
+            cells.append(cell)
+        return result(images=[("he_phenotypes", "cap_he_phenotypes", ov,
+                               {"n": summary["n_hepatocyte_nuclei"], "k": summary["n_karyomegaly"],
+                                "t": summary["n_trinucleate"], "m": summary["n_mitosis_candidates"]})],
+                      cells=cells, crops=crops if crop_of else [], summary=summary)
+    return run
+
+
+def make_til_run(detector):
     def run(img, cfg):
         rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         px_um = cfg["um_conversion"]

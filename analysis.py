@@ -153,10 +153,11 @@ class Batch:
             if i % 20 == 0:
                 report("stage_save_cells", i=i + 1, n=len(r["cells"]))
             row = {"profile": self.profile, "filename": self.filename, **self.sample, "result_image": names[cell["image"]]}
-            row.update({k: v for k, v in cell.items() if k != "image"})
+            row.update({k: v for k, v in cell.items() if k not in ("image", "crop_caption")})
             if crop is not None:
                 n_nuc = cell.get("n_nuclei", 1)
-                cap = (self.t("cap_cell_multi", name=self.stem, id=cell["cell_id"], n=n_nuc)
+                cap = (self.t(cell["crop_caption"], name=self.stem, id=cell["cell_id"]) if "crop_caption" in cell
+                       else self.t("cap_cell_multi", name=self.stem, id=cell["cell_id"], n=n_nuc)
                        if n_nuc > 1 else self.t("cap_cell", name=self.stem, id=cell["cell_id"]))
                 row["crop_image"] = self.save(crop, f"cell_{cell['cell_id']}", cap, gallery=self.crops)
             self.details.append(row)
