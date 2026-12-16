@@ -24,7 +24,7 @@ from i18n import localize_columns, t
 from jobs import JobCancelled
 from presets import DEFAULT_PRESET
 from profiles import PROFILES
-from profiles.base import COUNT_STAINS, ModelUnavailable
+from profiles.base import COUNT_STAINS, MODEL_ANALYSES, ModelUnavailable
 from stack import load
 from superplot import larva_table, superplot
 from torch_runtime import device_name, is_cuda_oom, release_cuda_cache
@@ -153,10 +153,11 @@ class Batch:
             if i % 20 == 0:
                 report("stage_save_cells", i=i + 1, n=len(r["cells"]))
             row = {"profile": self.profile, "filename": self.filename, **self.sample, "result_image": names[cell["image"]]}
-            row.update({k: v for k, v in cell.items() if k != "image"})
+            row.update({k: v for k, v in cell.items() if k not in ("image", "crop_caption")})
             if crop is not None:
                 n_nuc = cell.get("n_nuclei", 1)
-                cap = (self.t("cap_cell_multi", name=self.stem, id=cell["cell_id"], n=n_nuc)
+                cap = (self.t(cell["crop_caption"], name=self.stem, id=cell["cell_id"]) if "crop_caption" in cell
+                       else self.t("cap_cell_multi", name=self.stem, id=cell["cell_id"], n=n_nuc)
                        if n_nuc > 1 else self.t("cap_cell", name=self.stem, id=cell["cell_id"]))
                 row["crop_image"] = self.save(crop, f"cell_{cell['cell_id']}", cap, gallery=self.crops)
             self.details.append(row)
@@ -249,7 +250,8 @@ def execute_tab_run(tab, names, lang, profile, samples, cfgs, preset, run_dir, j
         return e - s + 1
 
     units = sum(selected_layers(row) for row in samples.values() if row["analyse"]) or max(len(jobs), 1)
-    with _make_bg_tracker(on_progress, lang, units, uses_model="cell" in tab["analyses"]) as tracker:
+    uses_model = bool(MODEL_ANALYSES & set(tab["analyses"]))
+    with _make_bg_tracker(on_progress, lang, units, uses_model=uses_model) as tracker:
         for file_number, (f, cell_type) in enumerate(jobs, 1):
             if is_cancelled():
                 raise JobCancelled()
